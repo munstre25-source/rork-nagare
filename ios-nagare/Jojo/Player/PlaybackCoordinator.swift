@@ -1,13 +1,15 @@
 import Foundation
 import Observation
+import OSLog
 
 /// Owns the single active player for a surface (feed, clip detail, onboarding demo).
 /// Only the active clip holds a live player; other pages show their poster.
 @Observable
 @MainActor
 final class PlaybackCoordinator {
+    private static let playbackLog = Logger(subsystem: "com.socialreporthq.jojo", category: "PlaybackCoordinator")
     private(set) var player: (any ClipPlayer)?
-    private(set) var preferredRate: Double = PlaybackDefaults.storedRate
+    private(set) var preferredRate = PlaybackDefaults.normalRate
     private(set) var isMuted: Bool = false
     /// True while the user is hold-to-slow practicing.
     private(set) var isHoldSlowActive: Bool = false
@@ -16,6 +18,7 @@ final class PlaybackCoordinator {
     @ObservationIgnored var onFinished: (() -> Void)?
     @ObservationIgnored var onWatchTick: ((Double) -> Void)?
     @ObservationIgnored private var resumeAfterPopup = false
+    @ObservationIgnored private var popupClipID: String?
     private(set) var popupPlaybackRequested: Bool?
     @ObservationIgnored private var rateBeforeHold: Double = 1
     @ObservationIgnored private var loopBeforeHold: ClosedRange<Double>?
@@ -30,7 +33,10 @@ final class PlaybackCoordinator {
     }
 
     func activate(_ clip: Clip, autoplay: Bool = true, startLine: Int? = nil, loopLine: Bool = false, seekTime: Double? = nil) {
-        if activeClipId != clip.id { endHoldSlow() }
+        if activeClipId != clip.id {
+            endHoldSlow()
+            clearPopupPause()
+        }
         let defaults = PlaybackDefaults.applyCategoryDefaults(for: clip, hasManualRate: hasManualRate)
         if !hasManualRate {
             preferredRate = defaults.rate
@@ -104,7 +110,7 @@ final class PlaybackCoordinator {
         guard player?.clip.id != clip.id, preloaded?.clip.id != clip.id else { return }
         cancelPreload()
         if clip.hasLocalVideo {
-            let warm = ClipPlayerFactory.make(for: clip, autoplaysOnLoad: false)
+            let warm = ClipPlayerFactory.make(for: clip)
             warm.setRate(preferredRate)
             warm.setMuted(true)
             preloaded = warm
@@ -122,7 +128,7 @@ final class PlaybackCoordinator {
                   !YouTubeSession.shared.isLimited,
                   (self.player as? YouTubeClipPlayer)?.hasRenderedVideo ?? true,
                   self.player?.clip.id != clip.id else { return }
-            let warm = ClipPlayerFactory.make(for: clip, autoplaysOnLoad: false)
+            let warm = ClipPlayerFactory.make(for: clip)
             warm.setRate(self.preferredRate)
             warm.setMuted(true) // never audible in the background
             if let webPlayer = warm as? YouTubeClipPlayer {
@@ -168,7 +174,11 @@ final class PlaybackCoordinator {
         preferredRate = 0.75
         player.setRate(0.75)
         if let line = player.clip.lines[safe: player.currentLineIndex] {
-            player.setLoop(max(0, line.start - 0.3)...min(player.duration, line.end + 0.5))
+            let start = max(0, line.start - 0.3)
+            let end = min(player.duration, line.end + 0.5)
+            if start.isFinite && end.isFinite && start < end {
+                player.setLoop(start...end)
+            }
         }
         if !player.playbackRequested { player.play() }
     }
@@ -183,22 +193,35 @@ final class PlaybackCoordinator {
 
     func pause() {
         player?.pause()
+        if popupClipID != nil {
+            resumeAfterPopup = false
+            popupPlaybackRequested = false
+        }
     }
 
     /// Pauses for the word popup, remembering whether to resume.
     func pauseForPopup() {
-        guard let player else {
-            popupPlaybackRequested = nil
-            return
-        }
+        guard let player, popupClipID == nil else { return }
+        popupClipID = player.clip.id
         resumeAfterPopup = player.playbackRequested
+        #if DEBUG
+        Self.playbackLog.debug("Popup opened clip=\(player.clip.id, privacy: .public) resume=\(self.resumeAfterPopup)")
+        #endif
         player.pause()
         popupPlaybackRequested = false
     }
 
     func resumeAfterPopupIfNeeded() {
-        if resumeAfterPopup { player?.play() }
+        #if DEBUG
+        Self.playbackLog.debug("Popup closed clip=\(self.popupClipID ?? "", privacy: .public) resume=\(self.resumeAfterPopup && self.activeClipId == self.popupClipID)")
+        #endif
+        if resumeAfterPopup, activeClipId == popupClipID { player?.play() }
+        clearPopupPause()
+    }
+
+    private func clearPopupPause() {
         resumeAfterPopup = false
+        popupClipID = nil
         popupPlaybackRequested = nil
     }
 
@@ -213,10 +236,6 @@ final class PlaybackCoordinator {
     func togglePlayback(for clip: Clip) {
         if player?.clip.id != clip.id {
             activate(clip)
-            if popupPlaybackRequested != nil {
-                resumeAfterPopup = true
-                popupPlaybackRequested = true
-            }
             return
         }
 
@@ -236,7 +255,7 @@ final class PlaybackCoordinator {
         cancelPreload()
         player?.teardown()
         player = nil
-        popupPlaybackRequested = nil
+        clearPopupPause()
     }
 
     /// Persist resume point for cold start.

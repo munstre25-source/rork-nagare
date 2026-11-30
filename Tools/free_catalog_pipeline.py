@@ -133,6 +133,11 @@ def source_window(video, info, directory):
     # Keep complete Shorts and other short uploads. Long videos receive a useful
     # continuous excerpt; no 40-second filter or caption/English-overlay filter.
     start, duration = (0., source_duration) if source_duration <= 180 else (min(30.,source_duration*.05),120.)
+    if video.get("operator_source_start_sec") is not None:
+        start = float(video["operator_source_start_sec"])
+        if not 0 <= start < source_duration:
+            raise ValueError("Operator source window starts outside the video")
+        duration = 120.
     duration = min(duration, source_duration-start,300.)
     identity = json.dumps([video["video_id"],start,duration],separators=(",",":"))
     key = hashlib.sha256(identity.encode()).hexdigest()

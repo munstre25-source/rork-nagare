@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		A140D02F39354CF9B795A511 /* ZIPFoundation in Frameworks */ = {isa = PBXBuildFile; productRef = A140D02F39354CF9B795A512 /* ZIPFoundation */; };
+		A140D02F39354CF9B795A521 /* libzstd in Frameworks */ = {isa = PBXBuildFile; productRef = A140D02F39354CF9B795A522 /* libzstd */; };
 		JOJOWDG0EBLD000000000001 /* JojoWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = JOJOWDG01APP000000000001 /* JojoWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		XXA1B2C3D4E5F60718293AXX /* RevenueCatUI in Frameworks */ = {isa = PBXBuildFile; productRef = XXB2C3D4E5F6071829304BXX /* RevenueCatUI */; };
 		XXD63457E41125E77BACFDXX /* RevenueCat in Frameworks */ = {isa = PBXBuildFile; productRef = XX8F6E1A701EA04CDCEA3DXX /* RevenueCat */; };
@@ -90,6 +92,8 @@
 				XXA1B2C3D4E5F60718293AXX /* RevenueCatUI in Frameworks */,
 				META0FBSDKCORE00000001 /* FacebookCore in Frameworks */,
 				ACD5A3E87B224D33B7F97A01 /* AdSupport.framework in Frameworks */,
+				A140D02F39354CF9B795A511 /* ZIPFoundation in Frameworks */,
+				A140D02F39354CF9B795A521 /* libzstd in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -171,6 +175,8 @@
 				XX8F6E1A701EA04CDCEA3DXX /* RevenueCat */,
 				XXB2C3D4E5F6071829304BXX /* RevenueCatUI */,
 				META0FBSDKCORE00000002 /* FacebookCore */,
+				A140D02F39354CF9B795A512 /* ZIPFoundation */,
+				A140D02F39354CF9B795A522 /* libzstd */,
 			);
 			productName = Jojo;
 			productReference = 105FC57A2E9EAD3100EA8BCF /* Jojo.app */;
@@ -293,6 +299,8 @@
 			packageReferences = (
 				XX56D7F10BAEE1D3529BF9XX /* XCRemoteSwiftPackageReference "purchases-ios-spm" */,
 				META0FBSDKPKG000000003 /* XCRemoteSwiftPackageReference "facebook-ios-sdk" */,
+				A140D02F39354CF9B795A513 /* XCRemoteSwiftPackageReference "ZIPFoundation" */,
+				A140D02F39354CF9B795A523 /* XCRemoteSwiftPackageReference "zstd" */,
 			);
 		};
 /* End PBXProject section */
@@ -774,6 +782,22 @@
 /* End XCConfigurationList section */
 
 /* Begin XCRemoteSwiftPackageReference section */
+		A140D02F39354CF9B795A513 /* XCRemoteSwiftPackageReference "ZIPFoundation" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/weichsel/ZIPFoundation.git";
+			requirement = {
+				kind = exactVersion;
+				version = 0.9.20;
+			};
+		};
+		A140D02F39354CF9B795A523 /* XCRemoteSwiftPackageReference "zstd" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/facebook/zstd.git";
+			requirement = {
+				kind = exactVersion;
+				version = 1.5.7;
+			};
+		};
 		XX56D7F10BAEE1D3529BF9XX /* XCRemoteSwiftPackageReference "purchases-ios-spm" */ = {
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/RevenueCat/purchases-ios-spm.git";
@@ -793,6 +817,16 @@
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
+		A140D02F39354CF9B795A512 /* ZIPFoundation */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A140D02F39354CF9B795A513 /* XCRemoteSwiftPackageReference "ZIPFoundation" */;
+			productName = ZIPFoundation;
+		};
+		A140D02F39354CF9B795A522 /* libzstd */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A140D02F39354CF9B795A523 /* XCRemoteSwiftPackageReference "zstd" */;
+			productName = libzstd;
+		};
 		XX8F6E1A701EA04CDCEA3DXX /* RevenueCat */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = XX56D7F10BAEE1D3529BF9XX /* XCRemoteSwiftPackageReference "purchases-ios-spm" */;

@@ -123,7 +123,9 @@ nonisolated struct SupabaseAPI: Sendable {
     }
 
     /// GET /rest/v1/clips?published=eq.true&select=*
-    func fetchPublishedClips() async throws -> [(clip: Clip, json: Data)] {
+    func fetchPublishedClips(
+        onFirstPage: (@Sendable ([(clip: Clip, json: Data)]) async -> Void)? = nil
+    ) async throws -> [(clip: Clip, json: Data)] {
         guard let baseURL else { throw SupabaseError.notConfigured }
         guard var components = URLComponents(url: baseURL.appending(path: "rest/v1/clips"), resolvingAgainstBaseURL: false) else {
             throw SupabaseError.invalidResponse
@@ -147,7 +149,7 @@ nonisolated struct SupabaseAPI: Sendable {
             if offset == 0 { pageRequest.setValue("count=exact", forHTTPHeaderField: "Prefer") }
             let (data, response) = try await Self.librarySession.data(for: pageRequest)
             guard let http = response as? HTTPURLResponse else { throw SupabaseError.invalidResponse }
-            if http.statusCode == 416 && offset > 0 { return result }
+            if http.statusCode == 416 && offset > 0 && total == nil { return result }
             guard (200..<300).contains(http.statusCode) else { throw SupabaseError.http(http.statusCode) }
             if offset == 0, let range = http.value(forHTTPHeaderField: "Content-Range") {
                 total = range.split(separator: "/").last.flatMap { Int($0) }
@@ -159,8 +161,16 @@ nonisolated struct SupabaseAPI: Sendable {
             }.value
             try Task.checkCancellation()
             result += page.clips
-            if page.rowCount < pageSize || offset + page.rowCount >= (total ?? Int.max) { return result }
-            offset += pageSize
+            if offset == 0, !page.clips.isEmpty, page.rowCount < (total ?? Int.max) {
+                await onFirstPage?(page.clips)
+            }
+            offset += page.rowCount
+            if let total {
+                if offset >= total { return result }
+                guard page.rowCount > 0 else { throw SupabaseError.invalidResponse }
+            } else if page.rowCount < pageSize {
+                return result
+            }
         }
     }
 }

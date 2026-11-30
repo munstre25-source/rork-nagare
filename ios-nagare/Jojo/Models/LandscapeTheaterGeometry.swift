@@ -75,8 +75,7 @@ nonisolated struct ShortsStageGeometry {
     }
 }
 
-/// Default portrait-feed stack: video, karaoke, then the playback clock at the bottom.
-/// Keeping the clock in its own footer prevents it from sitting between the picture and words.
+/// Allocates the readable portrait stage between the picture, playback clock, and karaoke.
 nonisolated struct ShortsFeedGeometry {
     let videoHeight: CGFloat
     let karaokeHeight: CGFloat
@@ -87,7 +86,9 @@ nonisolated struct ShortsFeedGeometry {
         preferredCaptionHeight: CGFloat,
         captionsVisible: Bool,
         focused: Bool,
-        footerHeight: CGFloat = 34
+        footerHeight: CGFloat = 4,
+        screenHeight: CGFloat? = nil,
+        videoAspect: CGFloat = 9 / 16
     ) -> Self {
         let height = max(0, size.height)
         let footer = min(max(0, footerHeight), height)
@@ -96,24 +97,27 @@ nonisolated struct ShortsFeedGeometry {
             return Self(videoHeight: max(0, height - footer), karaokeHeight: 0, footerHeight: footer)
         }
 
-        // Keep the normal reading well stable whether captions are visible or hidden. CC only
-        // changes subtitle visibility; the dedicated focus control is the sole size toggle.
-        // The slightly shorter well gives portrait video a little more room without crowding
-        // complete subtitle rows. The footer is included in this lower-area budget.
-        let baselineLowerArea = min(
-            max(footer + 200, height * 0.45, preferredCaptionHeight),
-            height * 0.53
-        )
-        // Give the default portrait picture a subtle lift while protecting enough room
-        // for three karaoke rows. Very short viewports keep their existing allocation.
-        let protectedThreeRowArea = min(baselineLowerArea, footer + 220)
-        let lowerArea = max(protectedThreeRowArea, baselineLowerArea - 16)
-        let karaoke = max(0, lowerArea - footer)
+        // Reserve three rows and their translation on typical phones. Let the viewport
+        // tilt toward reading when large text or a short display needs more room.
+        let readingFloor = min(max(0, preferredCaptionHeight), height * 0.42)
+        let aspect = videoAspect.isFinite && videoAspect > 0 ? videoAspect : 9 / 16
+        let referenceHeight = max(0, size.width) * 0.79 / aspect
+        let target = min(referenceHeight, max(0, screenHeight ?? height) * 0.67)
+        let video = min(target, max(0, height - footer - readingFloor))
         return Self(
-            videoHeight: max(0, height - lowerArea),
-            karaokeHeight: karaoke,
+            videoHeight: video,
+            karaokeHeight: max(0, height - video - footer),
             footerHeight: footer
         )
+    }
+
+    /// Keep the embed centered and leave room alongside it for Jojo's rail.
+    static func mediaWidth(in size: CGSize, aspect: CGFloat, railInset: CGFloat) -> CGFloat {
+        let width = max(0, size.width)
+        let gutter = min(max(0, railInset), max(0, width - 200) / 2)
+        let maximum = width - gutter * 2
+        let natural = max(200, max(0, size.height) * (aspect.isFinite && aspect > 0 ? aspect : 9 / 16))
+        return min(maximum, natural)
     }
 }
 

@@ -14,10 +14,12 @@ struct ClipPager<Page: View>: View {
     var isDisabled: Bool = false
     /// Called when the learner swipes past the last loaded page.
     var onAdvancePastEnd: () -> Void = {}
+    var onPageSettled: () -> Void = {}
     @ViewBuilder let page: (String) -> Page
 
     @State private var drag = PagerDrag()
     @GestureState private var gestureActive = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var currentIndex: Int {
         guard let currentId, let index = ids.firstIndex(of: currentId) else { return 0 }
@@ -42,31 +44,31 @@ struct ClipPager<Page: View>: View {
                         .frame(width: size.width, height: size.height, alignment: .top)
                         .clipped()
                         .contentShape(Rectangle())
-                        .offset(y: CGFloat(position - index) * size.height)
+                        .coordinateSpace(name: KaraokeViewportPreference.pageSpace(for: id))
+                        .modifier(PagerDragOffset(drag: drag, pageOffset: CGFloat(position - index) * size.height))
                         .allowsHitTesting(position == index)
                         .accessibilityHidden(position != index)
-                        .zIndex(position == index ? 1 : 0)
                         .transition(.identity)
                 }
             }
-            .modifier(PagerDragOffset(drag: drag))
             .frame(width: size.width, height: size.height, alignment: .top)
             .clipped()
             .contentShape(Rectangle())
             .simultaneousGesture(dragGesture(pageHeight: size.height), including: isDisabled ? .subviews : .all)
+            .onPreferenceChange(KaraokeViewportPreference.self) { drag.transcriptFrames = $0 }
             .onChange(of: gestureActive) { _, active in
                 // A gesture cancelled by the system never reaches onEnded: settle back.
                 guard !active else { return }
                 DispatchQueue.main.async {
-                    guard drag.offset != 0, !drag.isSettling else { return }
-                    withAnimation(Self.settle) { drag.offset = 0 }
-                    drag.axis = nil
+                    guard drag.axis != nil, !drag.isSettling else { return }
+                    cancelDrag()
                 }
             }
             .onChange(of: isDisabled) { _, disabled in
-                guard disabled, drag.offset != 0 else { return }
-                withAnimation(Self.settle) { drag.offset = 0 }
-                drag.axis = nil
+                if disabled { cancelDrag() }
+            }
+            .onChange(of: size) { _, _ in
+                if drag.axis != nil { cancelDrag() }
             }
         }
         .clipped()
@@ -74,8 +76,15 @@ struct ClipPager<Page: View>: View {
 
     static var settle: Animation { .spring(response: 0.36, dampingFraction: 0.9) }
 
+    private func cancelDrag() {
+        drag.axis = nil
+        drag.settleRevision += 1
+        drag.isSettling = false
+        withAnimation(reduceMotion ? nil : Self.settle) { drag.offset = 0 }
+    }
+
     private func dragGesture(pageHeight: CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: 14, coordinateSpace: .global)
+        DragGesture(minimumDistance: 14)
             .updating($gestureActive) { _, state, _ in state = true }
             .onChanged { value in
                 guard !isDisabled, pageHeight > 0 else { return }
@@ -83,14 +92,18 @@ struct ClipPager<Page: View>: View {
                     let dx = abs(value.translation.width)
                     let dy = abs(value.translation.height)
                     guard max(dx, dy) >= 10 else { return }
-                    drag.axis = dy > dx ? .vertical : .horizontal
+                    let beganInTranscript = ids[safe: currentIndex].flatMap { drag.transcriptFrames[$0] }?
+                        .contains(value.startLocation) ?? false
+                    drag.axis = dy > dx && !beganInTranscript ? .vertical : .horizontal
+                    if drag.axis == .vertical { drag.settleRevision += 1 }
                 }
                 guard drag.axis == .vertical else { return }
                 drag.isSettling = false
                 var offset = value.translation.height
                 let pullingPastStart = currentIndex == 0 && offset > 0
                 let pullingPastEnd = currentIndex >= ids.count - 1 && offset < 0
-                if pullingPastStart || pullingPastEnd { offset *= 0.28 }
+                // Keep the last page in place at a boundary until its continuation is ready.
+                if pullingPastStart || pullingPastEnd { offset = 0 }
                 offset = min(max(offset, -pageHeight), pageHeight)
                 var transaction = Transaction()
                 transaction.disablesAnimations = true
@@ -99,7 +112,6 @@ struct ClipPager<Page: View>: View {
             .onEnded { value in
                 defer { drag.axis = nil }
                 guard drag.axis == .vertical, !isDisabled, pageHeight > 0 else {
-                    if drag.offset != 0 { withAnimation(Self.settle) { drag.offset = 0 } }
                     return
                 }
                 let moved = value.translation.height
@@ -114,30 +126,38 @@ struct ClipPager<Page: View>: View {
                     target = index - 1
                 }
                 drag.isSettling = true
+                let revision = drag.settleRevision
                 if target != index { Haptics.selection() }
-                withAnimation(Self.settle) {
+                withAnimation(reduceMotion ? nil : Self.settle) {
                     if target != index { currentId = ids[target] }
                     drag.offset = 0
                 } completion: {
+                    guard drag.settleRevision == revision else { return }
                     drag.isSettling = false
+                    if target != index { onPageSettled() }
                 }
             }
     }
 }
 
-/// Drag state lives in an observable object so only the offset modifier re-renders while a
+/// Drag state lives in an observable object so only the offset modifiers re-render while a
 /// finger moves; the pages themselves are not rebuilt on every frame.
 @Observable
 final class PagerDrag {
     var offset: CGFloat = 0
     @ObservationIgnored var axis: Axis?
     @ObservationIgnored var isSettling = false
+    @ObservationIgnored var settleRevision = 0
+    @ObservationIgnored var transcriptFrames: [String: CGRect] = [:]
 }
 
 private struct PagerDragOffset: ViewModifier {
     let drag: PagerDrag
+    let pageOffset: CGFloat
 
     func body(content: Content) -> some View {
-        content.offset(y: drag.offset)
+        // Animate the combined position. Separate offsets can briefly expose the
+        // stack background when the selected index changes at the end of a swipe.
+        content.offset(y: pageOffset + drag.offset)
     }
 }

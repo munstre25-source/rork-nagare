@@ -1,7 +1,8 @@
 import io
 import unittest
+import urllib.error
 from unittest.mock import patch
-from source_audio import RangeReader, select_audio_format
+from source_audio import RangeReader, extract_source_window, select_audio_format
 
 class Response(io.BytesIO):
     status = 206
@@ -44,6 +45,36 @@ class RangeAudioTests(unittest.TestCase):
         ]}
         with self.assertRaisesRegex(ValueError, "No accessible Japanese"):
             select_audio_format(info)
+
+    def test_rejected_aac_can_use_same_language_opus(self):
+        info = {"formats": [
+            {"format_id": "140", "acodec": "aac", "vcodec": "none", "protocol": "https", "filesize": 200, "language": "ja"},
+            {"format_id": "251", "acodec": "opus", "vcodec": "none", "protocol": "https", "filesize": 200, "language": "ja"},
+        ]}
+        forbidden = urllib.error.HTTPError("https://example.invalid/audio", 403, "Forbidden", {}, None)
+        with patch("source_audio._extract_source_format", side_effect=[forbidden, (b"verified-pcm", 200)]) as extract:
+            self.assertEqual(extract_source_window(info, 30, 120), (b"verified-pcm", 200))
+        self.assertEqual(extract.call_args_list[1].args, (info["formats"][1], 30, 120))
+
+    def test_format_fallback_never_changes_spoken_language(self):
+        info = {"formats": [
+            {"format_id": "140", "acodec": "aac", "vcodec": "none", "protocol": "https", "filesize": 200, "language": "ja"},
+            {"format_id": "251", "acodec": "opus", "vcodec": "none", "protocol": "https", "filesize": 200, "language": "en"},
+        ]}
+        forbidden = urllib.error.HTTPError("https://example.invalid/audio", 403, "Forbidden", {}, None)
+        with patch("source_audio._extract_source_format", side_effect=forbidden) as extract:
+            with self.assertRaises(urllib.error.HTTPError):extract_source_window(info, 0, 30)
+        self.assertEqual(extract.call_count, 1)
+
+    def test_rate_limit_does_not_trigger_format_retry(self):
+        info = {"formats": [
+            {"format_id": "140", "acodec": "aac", "vcodec": "none", "protocol": "https", "filesize": 200, "language": "ja"},
+            {"format_id": "251", "acodec": "opus", "vcodec": "none", "protocol": "https", "filesize": 200, "language": "ja"},
+        ]}
+        limited = urllib.error.HTTPError("https://example.invalid/audio", 429, "Too Many Requests", {}, None)
+        with patch("source_audio._extract_source_format", side_effect=limited) as extract:
+            with self.assertRaises(urllib.error.HTTPError):extract_source_window(info, 0, 30)
+        self.assertEqual(extract.call_count, 1)
 
     def test_incomplete_range_rejected(self):
         reader = RangeReader("https://example.invalid/audio", 500000)

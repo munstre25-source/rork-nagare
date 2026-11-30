@@ -26,7 +26,6 @@ final class YouTubeContainerView: UIView {
         super.init(frame: frame)
         backgroundColor = .black
         clipsToBounds = true
-        isUserInteractionEnabled = false
     }
 
     required init?(coder: NSCoder) {
@@ -49,7 +48,6 @@ final class YouTubeContainerView: UIView {
         guard window != nil, let webView, webView.superview !== self else { return }
         webView.removeFromSuperview()
         webView.frame = bounds
-        webView.isUserInteractionEnabled = false
         webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         addSubview(webView)
     }

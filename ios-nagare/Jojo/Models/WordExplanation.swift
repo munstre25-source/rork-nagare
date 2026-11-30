@@ -66,8 +66,11 @@ nonisolated struct WordExplanation: Codable, Hashable, Sendable {
     }
 
     func displayDefinitions(mode: DictionaryMode) -> [String] {
-        let definitions = Self.meaningfulDefinitions(self.definitions)
-        let jaDefinitions = Self.meaningfulDefinitions(self.jaDefinitions)
+        let definitions = englishDefinitions
+        let jaDefinitions = Self.meaningfulDefinitions(self.jaDefinitions + self.definitions.filter {
+            !Self.isEnglishDefinition($0)
+                && $0.unicodeScalars.contains { JapaneseText.isKana($0) || JapaneseText.isKanji($0) }
+        })
         let values: [String]
         switch mode {
         case .english:
@@ -88,6 +91,25 @@ nonisolated struct WordExplanation: Codable, Hashable, Sendable {
     }
 
     var hasMeaning: Bool { !Self.meaningfulDefinitions(definitions).isEmpty || !Self.meaningfulDefinitions(jaDefinitions).isEmpty }
+    var englishDefinitions: [String] {
+        Self.meaningfulDefinitions(definitions).filter(Self.isEnglishDefinition)
+    }
+
+    var hasEnglishMeaning: Bool { !englishDefinitions.isEmpty }
+
+    private static func isEnglishDefinition(_ definition: String) -> Bool {
+        let scalars = definition.unicodeScalars
+        if scalars.contains(where: { (65...90).contains($0.value) || (97...122).contains($0.value) }) { return true }
+        return scalars.contains { (48...57).contains($0.value) }
+            && scalars.allSatisfy { (48...57).contains($0.value) || ":.,+−- ".unicodeScalars.contains($0) }
+    }
+
+    func fillingMissingDefinitions(from other: WordExplanation) -> WordExplanation {
+        var merged = self
+        if !hasEnglishMeaning && other.hasEnglishMeaning { merged.definitions = other.englishDefinitions }
+        if Self.meaningfulDefinitions(jaDefinitions).isEmpty { merged.jaDefinitions = other.jaDefinitions }
+        return merged
+    }
 
     static func meaningfulDefinitions(_ values: [String]) -> [String] {
         var seen = Set<String>()

@@ -1,8 +1,9 @@
 import Foundation
 
-/// Per-category starting rate and whether line-loop fits the clip type.
+/// Starting playback preferences and category-specific line practice.
 enum PlaybackDefaults {
     static let quickChecksKey = "jojo.quickChecksEnabled"
+    static let normalRate = 1.0
 
     /// Read at clip completion, including from callbacks created before a setting changed.
     static func quickChecksEnabled(defaults: UserDefaults = .standard) -> Bool {
@@ -15,14 +16,7 @@ enum PlaybackDefaults {
     }
 
     static func profile(for category: ClipCategory) -> Profile {
-        switch category {
-        case .anime, .kids:
-            return Profile(rate: 0.75, preferLineLoop: true)
-        case .drama, .interview, .learning, .podcast:
-            return Profile(rate: 1.0, preferLineLoop: false)
-        case .variety, .vtuber, .gaming:
-            return Profile(rate: 0.75, preferLineLoop: false)
-        }
+        Profile(rate: normalRate, preferLineLoop: category == .anime || category == .kids)
     }
 
     private static let rateKey = "jojo.playback.preferredRate"
@@ -32,7 +26,7 @@ enum PlaybackDefaults {
     static var storedRate: Double {
         get {
             let value = UserDefaults.standard.double(forKey: rateKey)
-            return value > 0 ? value : 1
+            return value > 0 ? value : normalRate
         }
         set { UserDefaults.standard.set(newValue, forKey: rateKey) }
     }

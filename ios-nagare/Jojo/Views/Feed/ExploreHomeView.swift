@@ -16,6 +16,7 @@ struct ExploreHomeView: View {
     @State private var showImport: Bool = false
     @State private var showExploreFilters = false
     @State private var exploreFilters = ExploreFilters()
+    @AppStorage(PlayerPrefs.jlptLevelKey) private var storedLevel = ""
     @State private var path = NavigationPath()
     @State private var dueKeys: [String] = []
     @State private var reviewSession: ReviewSessionConfig?
@@ -42,7 +43,9 @@ struct ExploreHomeView: View {
                             CenteredModeSwitch(
                                 forYouSelected: false,
                                 onForYou: onOpenFeed,
-                                onExplore: {}
+                                onExplore: {},
+                                underlineHeight: 2,
+                                showsDivider: true
                             )
                             Spacer(minLength: 0)
                             Button {
@@ -60,6 +63,7 @@ struct ExploreHomeView: View {
                         DailyGoalBar()
                     }
                     exploreFinder
+                    creatorShelf
                     Text("More ways to learn")
                         .font(.headline)
                     Button {
@@ -113,7 +117,8 @@ struct ExploreHomeView: View {
             .navigationDestination(for: SearchRoute.self) { route in
                 SearchView(initialQuery: route.initialQuery,
                            initialScope: route.initialQuery.isEmpty ? .all : .sentences,
-                           embedded: true)
+                           embedded: true,
+                           includesClipMetadata: true)
                     .toolbar(.visible, for: .navigationBar)
                     .toolbar(.hidden, for: .tabBar)
             }
@@ -122,13 +127,15 @@ struct ExploreHomeView: View {
                     .toolbar(.visible, for: .navigationBar)
                     .toolbar(.hidden, for: .tabBar)
             }
-            .navigationDestination(for: ExploreBrowseRoute.self) { _ in
-                ExploreView(initialFilters: exploreFilters) { clip, line, list in
+            .navigationDestination(for: ExploreBrowseRoute.self) { route in
+                let channel: String? = if case .creator(let name) = route { name } else { nil }
+                ExploreView(initialFilters: channel == nil ? exploreFilters : ExploreFilters(),
+                            channel: channel, prioritizesVocabularyFit: channel == nil) { clip, line, list in
                     playQueue = list
                     playLine = line
                     playing = clip
                 }
-                .navigationTitle("Explore Clips")
+                .navigationTitle(channel ?? "Explore Clips")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar(.visible, for: .navigationBar)
                 .toolbar(.hidden, for: .tabBar)
@@ -199,12 +206,19 @@ struct ExploreHomeView: View {
 
     private var exploreFinder: some View {
         VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Text("Explore").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                Spacer()
+                Text("JLPT \(JLPTStep(rawValue: storedLevel)?.rawValue ?? app.suggestedJLPTLevel)")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.studyAccent)
+            }
             HStack(spacing: 10) {
                 NavigationLink(value: SearchRoute.search) {
                     HStack(spacing: 10) {
                         Image(systemName: "magnifyingglass")
                             .foregroundStyle(.secondary)
-                        Text("English, Japanese, or romaji")
+                        Text("Search clips, topics or channels")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -245,69 +259,101 @@ struct ExploreHomeView: View {
                 .accessibilityValue(exploreFilters.activeCount == 0 ? "No filters" : "\(exploreFilters.activeCount) active")
             }
 
-            VStack(spacing: 4) {
-                Text("Explore Clips")
-                    .font(.title3.weight(.bold))
-                Text("Search and filter to find exactly what you want to study.")
-                    .font(.caption)
-                    .foregroundStyle(Color.studyMuted)
-                    .multilineTextAlignment(.center)
-            }
-            .frame(maxWidth: .infinity)
-
-            LazyVGrid(columns: [
-                GridItem(.flexible(), spacing: 10),
-                GridItem(.flexible(), spacing: 10)
-            ], spacing: 10) {
-                finderCard("🔍", title: "Search a word", subtitle: "Find clips containing any word") {
-                    path.append(SearchRoute.search)
-                }
-                finderCard("🎯", title: "Difficulty levels", subtitle: "Filter by your current level") {
-                    showExploreFilters = true
-                }
-                finderCard("📖", title: "Grammar patterns", subtitle: "Find grammar in real speech") {
-                    path.append(LearningPath.grammar)
-                }
-                finderCard("🎬", title: "Topic & source", subtitle: "Browse anime, interviews, and more") {
-                    showExploreFilters = true
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    filterChip("All", selected: exploreFilters.difficulty == nil) { exploreFilters.difficulty = nil }
+                    ForEach(Difficulty.allCases) { difficulty in
+                        filterChip(difficulty.rawValue, selected: exploreFilters.difficulty == difficulty) {
+                            exploreFilters.difficulty = difficulty
+                        }
+                    }
                 }
             }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(ClipCategory.allCases) { category in
+                        filterChip(category.displayName, symbol: category.symbol, selected: exploreFilters.topic == category) {
+                            exploreFilters.topic = exploreFilters.topic == category ? nil : category
+                        }
+                    }
+                }
+            }
+            recommendationShelf
+            NavigationLink(value: LearningPath.grammar) {
+                Label("Explore grammar patterns", systemImage: "text.book.closed")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.studyAccent)
+                    .frame(minHeight: 44)
+            }
+            .buttonStyle(.plain)
+        }
+    }
 
-            if exploreFilters.activeCount > 0 {
+    private func filterChip(_ title: String, symbol: String? = nil, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button {
+            Haptics.selection()
+            action()
+        } label: {
+            FilterChip(title: title, systemImage: symbol, isSelected: selected)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private var recommendationShelf: some View {
+        let matches = app.studyLibrary.filter { exploreFilters.matches($0, finishedClipIds: app.profile.finishedClipIds) }
+        let recommendations = app.exploreRecommendations(matches)
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(exploreFilters.activeCount == 0 ? "Recommended for you" : "Matching clips")
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 8)
+                NavigationLink("See all", value: ExploreBrowseRoute.results)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.studyAccent)
+                    .frame(minHeight: 44)
+                    .accessibilityLabel("See all matching clips")
+            }
+            if let first = recommendations.first {
                 Button {
-                    path.append(ExploreBrowseRoute.results)
+                    playQueue = recommendations.map(\.clip)
+                    playLine = nil
+                    playing = first.clip
                 } label: {
-                    Label("Show matching clips", systemImage: "play.rectangle.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Color.designOrangeDeep)
-                        .frame(maxWidth: .infinity, minHeight: 46)
-                        .background(Color.designOrange.opacity(0.12), in: Capsule())
+                    ExploreRecommendationCard(clip: first.clip, coverage: first.coverage)
                 }
                 .buttonStyle(.plain)
+            } else {
+                Text("No clips match these filters.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
             }
         }
     }
 
-    private func finderCard(_ emoji: String, title: String, subtitle: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(emoji).font(.title2)
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.primary)
-                Text(subtitle)
-                    .font(.caption2)
-                    .foregroundStyle(Color.studyMuted)
-                    .multilineTextAlignment(.leading)
-                    .lineLimit(2)
-                Spacer(minLength: 0)
+    private var creatorShelf: some View {
+        var seen = Set<String>()
+        let creators = app.personalized(app.studyLibrary).map(\.channelName)
+            .filter { !$0.isEmpty && seen.insert($0).inserted }
+            .prefix(8)
+        return Group {
+            if !creators.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Creators in Jojo").font(.headline).accessibilityAddTraits(.isHeader)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(creators, id: \.self) { creator in
+                                NavigationLink(value: ExploreBrowseRoute.creator(creator)) {
+                                    FilterChip(title: creator, systemImage: "play.rectangle", isSelected: false)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
             }
-            .padding(14)
-            .frame(maxWidth: .infinity, minHeight: 126, alignment: .topLeading)
-            .background(Color.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Color.cardStroke))
         }
-        .buttonStyle(PressableStyle())
     }
 
     private var searchEntry: some View {
@@ -544,6 +590,7 @@ struct ExploreHomeView: View {
 
 nonisolated enum ExploreBrowseRoute: Hashable, Sendable {
     case results
+    case creator(String)
 }
 
 nonisolated enum SearchRoute: Hashable, Sendable {

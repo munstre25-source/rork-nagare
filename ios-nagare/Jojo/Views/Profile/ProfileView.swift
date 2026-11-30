@@ -1,6 +1,7 @@
 import SwiftUI
 import SwiftData
 import UIKit
+import Charts
 
 /// Progress at a glance: streak, words, time, activity and achievements. Settings live behind the gear.
 struct ProfileView: View {
@@ -71,24 +72,11 @@ struct ProfileView: View {
                         }
                         Spacer(minLength: 0)
                     }
-                    HStack(spacing: 10) {
-                        ProfileStat(symbol: "flame.fill", tint: .designOrange, value: "\(app.currentStreak)", caption: "day streak") {
-                            showStreak = true
-                        }
-                        ProfileStat(symbol: "character.book.closed.fill", tint: .sakuraPink, value: "\(words.count)", caption: "words")
-                        ProfileStat(symbol: "clock.fill", tint: .designOrangeDeep, value: watchText, caption: "watched")
-                    }
+                    progressOverview
                     hero
-                    ActivityHeatmap(
-                        log: app.watchLog,
-                        goalMinutes: app.profile.dailyGoalMinutes,
-                        studySecondsForDay: { app.studySeconds(for: $0) },
-                        onSelectDay: { date in
-                            selectedStreakDate = date
-                            showStreak = true
-                        }
-                    )
+                    weeklyImmersion
                     achievementsCard
+                    jlptVocabulary
                     mastery
                     reviewButton
                     linksCard
@@ -310,21 +298,85 @@ struct ProfileView: View {
         return minutes >= 60 ? "\(minutes / 60)h \(minutes % 60)m" : "\(minutes)m"
     }
 
+    private var progressOverview: some View {
+        let _ = app.reviewAvailabilityRevision
+        let due = ReviewQueue.due(in: words).count
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("Your progress").font(.headline).accessibilityAddTraits(.isHeader)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 125))], spacing: 10) {
+                ProfileStat(symbol: "flame.fill", tint: .designOrange, value: "\(app.currentStreak)", caption: "day streak") {
+                    selectedStreakDate = nil
+                    showStreak = true
+                }
+                ProfileStat(symbol: "character.book.closed.fill", tint: .designOrangeDeep, value: "\(known)", caption: "words known")
+                ProfileStat(symbol: "clock.fill", tint: .designOrangeDeep, value: watchText, caption: "total immersion")
+                ProfileStat(symbol: "rectangle.stack.fill", tint: .designOrangeDeep, value: "\(due)", caption: "cards due")
+            }
+        }
+    }
+
+    private var weeklyImmersion: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Weekly immersion").font(.headline).accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button("Streak calendar") {
+                    selectedStreakDate = nil
+                    showStreak = true
+                }
+                .font(.caption.weight(.semibold))
+                .frame(minHeight: 44)
+            }
+            Chart {
+                ForEach(app.weeklyMinutes) { day in
+                    BarMark(x: .value("Day", day.date, unit: .day), y: .value("Minutes", day.minutes))
+                        .foregroundStyle(Color.jojoOrange)
+                        .cornerRadius(4)
+                }
+                RuleMark(y: .value("Daily goal", app.profile.dailyGoalMinutes))
+                    .foregroundStyle(Color.secondary)
+                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
+            }
+            .chartXAxis {
+                AxisMarks(values: .stride(by: .day)) {
+                    AxisValueLabel(format: .dateTime.weekday(.narrow))
+                }
+            }
+            .frame(height: 135)
+            Text("Daily goal · \(app.profile.dailyGoalMinutes) min")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .padding(Spacing.l)
+        .cardStyle()
+    }
+
+    @ViewBuilder
+    private var jlptVocabulary: some View {
+        let taggedWords = Dictionary(grouping: words) { $0.jlpt?.uppercased() ?? "" }
+        let levels = JLPTStep.allCases.filter { taggedWords[$0.rawValue]?.isEmpty == false }
+        if !levels.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Saved vocabulary by JLPT").font(.headline).accessibilityAddTraits(.isHeader)
+                ForEach(levels) { level in
+                    let words = taggedWords[level.rawValue] ?? []
+                    let known = words.filter { $0.state == .known }.count
+                    LabeledContent("JLPT \(level.rawValue)", value: "\(known) of \(words.count) known")
+                        .font(.subheadline)
+                    ProgressView(value: Double(known), total: Double(words.count))
+                        .tint(Color.jojoOrange)
+                        .accessibilityHidden(true)
+                }
+            }
+            .padding(Spacing.l)
+            .cardStyle()
+        }
+    }
+
     private var hero: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("\(known)")
-                        .font(.system(size: 60, weight: .bold, design: .rounded))
-                        .contentTransition(.numericText(value: Double(known)))
-                        .animation(.snappy, value: known)
-                    Text("Words you know").font(.subheadline).foregroundStyle(.secondary)
-                    Text("Marked Known by you or through spaced reviews.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.top, 2)
-                }
+                Text("Immersion level").font(.headline).accessibilityAddTraits(.isHeader)
                 Spacer()
                 VStack(alignment: .trailing, spacing: 6) {
                     Text("Feed level")

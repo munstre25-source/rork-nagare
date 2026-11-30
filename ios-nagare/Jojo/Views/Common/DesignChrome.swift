@@ -5,10 +5,19 @@ struct CenteredModeSwitch: View {
     var forYouSelected: Bool
     var onForYou: () -> Void
     var onExplore: () -> Void
+    var underlineHeight: CGFloat = 3
+    var onVideo = false
+    var showsDivider = false
 
     var body: some View {
-        HStack(spacing: 22) {
+        HStack(spacing: 0) {
             mode("For You", selected: forYouSelected, action: onForYou)
+            Rectangle()
+                .fill(showsDivider ? (onVideo ? Color.white.opacity(0.35) : Color.secondary.opacity(0.30)) : .clear)
+                .frame(width: 1, height: 12)
+                .frame(width: 22)
+                .accessibilityHidden(true)
+                .allowsHitTesting(false)
             mode("Explore", selected: !forYouSelected, action: onExplore)
         }
         .accessibilityElement(children: .contain)
@@ -23,12 +32,13 @@ struct CenteredModeSwitch: View {
             VStack(spacing: 4) {
                 Text(title)
                     .font(.subheadline.weight(isActive ? .semibold : .regular))
-                    .foregroundStyle(isActive ? Color.primary : Color.secondary)
+                    .foregroundStyle(onVideo ? Color.white.opacity(isActive ? 1 : 0.78)
+                                             : (isActive ? Color.primary : Color.secondary))
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
                 Capsule()
-                    .fill(isActive ? Color.sakuraPink : Color.clear)
-                    .frame(width: 36, height: 3)
+                    .fill(isActive ? (onVideo ? Color.videoControlAccent : Color.sakuraPink) : Color.clear)
+                    .frame(width: showsDivider ? 48 : 36, height: underlineHeight)
             }
             .frame(minHeight: 44)
         }

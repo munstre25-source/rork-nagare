@@ -22,34 +22,27 @@ struct LiveTranscriptPanel: View {
     /// Portrait shorts: clear plate so a bottom gradient can show through the words.
     var onPicture: Bool = false
     var sentenceMenuPlayer: (any ClipPlayer)? = nil
-    var landscapeReadingWindow = false
-    var portraitReadingPlate = false
-    var fadesTopLines = false
+    var onStudySentence: ((Int) -> Void)?
 
-    private var usesReadingPlate: Bool { landscapeReadingWindow || portraitReadingPlate }
-    private var karaokeFadeStops: [Gradient.Stop] {
-        if fadesTopLines {
-            return [
-                .init(color: .clear, location: 0),
-                .init(color: .black.opacity(0.35), location: 0.08),
-                .init(color: .black, location: 0.2),
-                .init(color: .black, location: 0.68),
-                .init(color: .clear, location: 1)
-            ]
-        }
-        return [
-            .init(color: .black, location: 0),
-            .init(color: .black, location: 0.68),
-            .init(color: .clear, location: 1)
-        ]
-    }
+    var seekRevision = 0
+    var playbackRate = 1.0
 
     @Environment(WordLookupController.self) private var lookup
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.amberImmersionKaraoke) private var amberImmersionKaraoke
+    @Environment(\.karaokeReadingBottomInset) private var readingBottomInset
+    @Environment(\.karaokeQuickToggleInGutter) private var quickToggleInGutter
+    @Environment(\.portraitKaraokeSize) private var portraitKaraokeSize
     @Namespace private var spokenNamespace
-    @State private var lastEvaluatedWord: KaraokeWordAnchor?
-    @State private var sentenceScrollUntil: Date = .distantPast
-    @State private var transcriptBrowseUntil: Date = .distantPast
+    @AppStorage(PlayerPrefs.followsKaraokeKey) private var automaticFollow = true
+    @AppStorage(PlayerPrefs.karaokeQuickControlsExpandedKey) private var quickControlsExpanded = false
+    @State private var isBrowsing = false
+    @State private var lastScrollTarget: KaraokeWordAnchor?
+    @State private var needsReanchor = false
+    @State private var hasContentAbove = false
+    @State private var focusNearTop = true
+    @State private var focusNearBottom = true
+    private var followsPlayback: Bool { automaticFollow && !isBrowsing }
 
     var body: some View {
         Group {
@@ -85,37 +78,25 @@ struct LiveTranscriptPanel: View {
         .environment(\.karaokeOnPicture, onPicture)
     }
 
-    /// Feed karaoke is one natural transcript window. Japanese wraps at word boundaries,
-    /// translations follow their sentence, and learners can browse vertically at any time.
     private var feedTranscript: some View {
-        GeometryReader { viewport in
-            scrollingTranscript(in: viewport.size)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            // Let the last karaoke line dissolve into the dock / video scrim instead of
-            // ending at a hard clipped edge. The panel background remains fully painted.
-            .mask {
-                LinearGradient(
-                    stops: karaokeFadeStops,
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
+        VStack(spacing: 0) {
+            if (!onPicture || amberImmersionKaraoke) && (!quickToggleInGutter || quickControlsExpanded) {
+                KaraokeQuickControls(automaticFollow: $automaticFollow, onPicture: onPicture,
+                                     showsToggle: !quickToggleInGutter) {
+                    isBrowsing = false
+                }
+                .disabled(sentenceMenuPlayer == nil)
             }
-            .onChange(of: clip.id) { _, _ in
-                lastEvaluatedWord = nil
-                transcriptBrowseUntil = .distantPast
+            GeometryReader { viewport in
+                scrollingTranscript(in: viewport.size)
+                    .preference(key: KaraokeViewportPreference.self, value: [
+                        clip.id: viewport.frame(in: .named(KaraokeViewportPreference.pageSpace(for: clip.id)))
+                    ])
             }
         }
-        .background {
-            if !onPicture {
-                RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
-                    .fill(usesReadingPlate ? Color.karaokePaper : Color.bgSurfaceDark)
-            }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: onPicture ? 0 : Radius.card, style: .continuous))
+        .padding(.bottom, readingBottomInset)
         .clipped()
     }
-
-    private var topPad: CGFloat { tooltip == nil ? Spacing.s : 40 }
 
     private var clampedCurrentLine: Int {
         guard !clip.lines.isEmpty else { return 0 }
@@ -123,132 +104,175 @@ struct LiveTranscriptPanel: View {
     }
 
     private func scrollingTranscript(in size: CGSize) -> some View {
-        ScrollViewReader { proxy in
-            ScrollView(.vertical, showsIndicators: landscapeReadingWindow) {
-                LazyVStack(alignment: .leading, spacing: Spacing.m) {
-                    ForEach(Array(clip.lines.indices), id: \.self) { index in
+        let sidePadding: CGFloat = onPicture ? 8 : (size.width < 375 ? 14 : 16)
+        let viewportSpace = KaraokeWordAnchor.spaceName(for: clip.id)
+        return ScrollViewReader { proxy in
+            ScrollView(.vertical, showsIndicators: !followsPlayback) {
+                LazyVStack(alignment: .leading, spacing: onPicture ? 16 : 22) {
+                    ForEach(clip.lines.indices, id: \.self) { index in
                         windowLine(index)
-                            .padding(.horizontal, Spacing.m)
+                            .padding(.vertical, onPicture ? 3 : 0)
                             .id(index)
                     }
                 }
-                .padding(.top, topPad)
-                .padding(.bottom, Spacing.s)
+                .padding(.horizontal, sidePadding)
+                .padding(.top, tooltip == nil ? 10 : 40)
+                // The final sentence can settle clear of the bottom edge.
+                .padding(.bottom, onPicture ? max(14, size.height * 0.32) : max(44, size.height * 0.48))
+                .onGeometryChange(for: Bool.self) { geometry in
+                    geometry.frame(in: .named(viewportSpace)).minY < -2
+                } action: { scrolled in
+                    hasContentAbove = scrolled
+                }
+                .modifier(KaraokeSizeZoom(size: portraitKaraokeSize))
             }
-            .clipped()
-            .coordinateSpace(name: KaraokeWordAnchor.spaceName(for: clip.id))
+            .coordinateSpace(name: viewportSpace)
+            .environment(\.karaokeSentenceWidth, max(0, size.width - 2 * sidePadding))
             .scrollBounceBehavior(.basedOnSize)
             .scrollDisabled(lookup.isPresented)
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 6).onChanged { value in
-                    guard abs(value.translation.height) > abs(value.translation.width) else { return }
-                    transcriptBrowseUntil = isPlaying ? .now.addingTimeInterval(4) : .distantFuture
-                }
-            )
-            .onPreferenceChange(KaraokeWordGeometryPreference.self) { geometry in
-                guard !lookup.isPresented, let geometry,
-                      Date.now >= transcriptBrowseUntil,
-                      geometry.anchor.clipID == clip.id,
-                      geometry.anchor.lineIndex == clampedCurrentLine,
-                      geometry.anchor.tokenIndex == spokenToken,
-                      geometry.anchor != lastEvaluatedWord else { return }
-                lastEvaluatedWord = geometry.anchor
-                guard Date.now >= sentenceScrollUntil,
-                      size.height > 16,
-                      !geometry.frame.isEmpty,
-                      geometry.frame.minY.isFinite,
-                      geometry.frame.maxY.isFinite else { return }
-                let anchor = followAnchor(for: geometry.anchor.lineIndex)
-                if reduceMotion {
-                    proxy.scrollTo(geometry.anchor, anchor: anchor)
-                } else {
-                    withAnimation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.25)) {
-                        proxy.scrollTo(geometry.anchor, anchor: anchor)
+            .mask {
+                VStack(spacing: 0) {
+                    if !onPicture && hasContentAbove && (!followsPlayback || !focusNearTop) {
+                        LinearGradient(colors: [.clear, .white], startPoint: .top, endPoint: .bottom)
+                            .frame(height: min(16, size.height * 0.12))
+                    }
+                    Rectangle().fill(.white)
+                    if followsPlayback ? !focusNearBottom : !onPicture {
+                        LinearGradient(colors: [.white, .clear], startPoint: .top, endPoint: .bottom)
+                            .frame(height: onPicture ? min(26, size.height) : min(44, size.height * 0.26))
                     }
                 }
             }
-            .onChange(of: currentLine) { _, _ in
-                guard !lookup.isPresented, Date.now >= transcriptBrowseUntil else { return }
-                follow(clampedCurrentLine, proxy: proxy)
-            }
-            .onChange(of: isPlaying) { _, playing in
-                guard playing, !lookup.isPresented,
-                      transcriptBrowseUntil == .distantFuture else { return }
-                transcriptBrowseUntil = .distantPast
-                follow(clampedCurrentLine, proxy: proxy)
-            }
-            .onChange(of: lookup.isPresented) { _, presented in
-                if !presented, Date.now >= transcriptBrowseUntil { follow(clampedCurrentLine, proxy: proxy) }
-            }
-            .onChange(of: size.height) { _, _ in
-                if Date.now >= transcriptBrowseUntil {
-                    proxy.scrollTo(clampedCurrentLine, anchor: followAnchor(for: clampedCurrentLine))
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 8).onChanged { value in
+                    if abs(value.translation.height) > abs(value.translation.width) {
+                        isBrowsing = true
+                    }
+                }
+            )
+            .overlay(alignment: .bottomTrailing) {
+                if automaticFollow && isBrowsing && !lookup.isPresented {
+                    Button("Follow playback", systemImage: "location") {
+                        automaticFollow = true
+                        isBrowsing = false
+                        snapToSentence(proxy)
+                    }
+                    .font(.footnote.weight(.semibold))
+                    .padding(8)
+                    .background(.regularMaterial, in: Capsule())
+                    .padding(8)
                 }
             }
-            .onAppear {
-                proxy.scrollTo(clampedCurrentLine, anchor: followAnchor(for: clampedCurrentLine))
+            .onPreferenceChange(KaraokeWordGeometryPreference.self) { geometry in
+                guard followsPlayback, !lookup.isPresented, let geometry,
+                      geometry.anchor.clipID == clip.id, geometry.anchor.lineIndex == clampedCurrentLine,
+                      size.height > 16, !geometry.frame.isEmpty, geometry.frame.midY.isFinite else { return }
+                let focusY = geometry.frame.midY
+                let inBand = focusY >= size.height * 0.20 && focusY <= size.height * 0.65
+                let alignSentenceTop = !onPicture && geometry.anchor.tokenIndex == nil
+                    && geometry.frame.height > size.height
+                let canReadOpening = clampedCurrentLine == 0 && geometry.frame.minY >= 0
+                    && (focusY < size.height * 0.20 || alignSentenceTop)
+                if inBand || canReadOpening {
+                    needsReanchor = false
+                    return
+                }
+                guard geometry.anchor != lastScrollTarget else { return }
+                lastScrollTarget = geometry.anchor
+                let duration = onPicture ? (playbackRate > 1.25 ? 0.20 : 0.32)
+                    : min(0.35, max(0.14, 0.32 / max(1, playbackRate)))
+                let animation = reduceMotion || needsReanchor || !isPlaying ? nil : Animation.easeInOut(duration: duration)
+                needsReanchor = false
+                withAnimation(animation) {
+                    if geometry.anchor.tokenIndex == nil {
+                        proxy.scrollTo(clampedCurrentLine, anchor: alignSentenceTop ? .top : sentenceFocusAnchor)
+                    } else {
+                        proxy.scrollTo(geometry.anchor, anchor: UnitPoint(x: 0, y: onPicture ? 0.52 : 0.48))
+                    }
+                }
             }
+            .onPreferenceChange(ActiveKaraokeSentenceFrame.self) { frame in
+                focusNearTop = frame.map { $0.minY < 20 && $0.maxY > 0 } ?? true
+                focusNearBottom = frame.map { $0.maxY >= size.height - (onPicture ? 32 : 44) } ?? true
+            }
+            .onChange(of: currentLine) { old, new in
+                // A contiguous transition is handled by the measured row. Large jumps
+                // may land outside the lazy stack's currently laid out rows.
+                if followsPlayback, !lookup.isPresented, abs(new - old) > 1 {
+                    snapToSentence(proxy)
+                }
+            }
+            .onChange(of: seekRevision) { _, _ in
+                if followsPlayback, !lookup.isPresented { snapToSentence(proxy) }
+            }
+            .onChange(of: clip.id) { _, _ in
+                isBrowsing = false
+                if followsPlayback { snapToSentence(proxy) }
+            }
+            .onChange(of: automaticFollow) { _, enabled in
+                if enabled {
+                    isBrowsing = false
+                    snapToSentence(proxy)
+                }
+            }
+            .onChange(of: size) { _, _ in
+                if onPicture && followsPlayback && !lookup.isPresented {
+                    snapToSentence(proxy)
+                } else {
+                    lastScrollTarget = nil
+                }
+            }
+            .onAppear { snapToSentence(proxy) }
         }
     }
 
-    private func windowLine(_ index: Int, fadesUpcoming: Bool = true) -> some View {
-        let line = TranscriptLineView(
+    private var sentenceFocusAnchor: UnitPoint {
+        onPicture ? .center : UnitPoint(x: 0, y: 0.48)
+    }
+
+    private func snapToSentence(_ proxy: ScrollViewProxy) {
+        lastScrollTarget = nil
+        needsReanchor = true
+        proxy.scrollTo(clampedCurrentLine, anchor: clampedCurrentLine == 0 ? .top : sentenceFocusAnchor)
+    }
+
+    private func windowLine(_ index: Int) -> some View {
+        let isCurrent = index == clampedCurrentLine
+        return TranscriptLineView(
             clip: clip,
             lineIndex: index,
-            spokenTokenIndex: index == clampedCurrentLine ? spokenToken : nil,
-            pulseTokenIndex: index == clampedCurrentLine ? pulseTokenIndex : nil,
+            spokenTokenIndex: isCurrent ? spokenToken : nil,
+            pulseTokenIndex: isCurrent ? pulseTokenIndex : nil,
             isPulsing: isPulsing,
-            tooltip: index == clampedCurrentLine ? tooltip : nil,
+            tooltip: isCurrent ? tooltip : nil,
             showsTranslation: true,
-            isActive: index == clampedCurrentLine || lookup.selection?.lineIndex == index,
+            isActive: isCurrent || lookup.selection?.lineIndex == index,
             forceDenseAids: forceDenseAids,
             respectsProfileDisplay: respectsProfileDisplay,
-            raisedCard: false,
             showsLineTools: showsLineTools,
             isSpokenLine: isPlayingLine(index),
             onReport: { onReportLine?(index) },
             sentenceMenuPlayer: sentenceMenuPlayer,
-            karaokeTime: currentTime,
-            lightPaper: usesReadingPlate && JojoPalette.scheme == .light
+            onStudySentence: onStudySentence,
+            lightPaper: !onPicture && JojoPalette.scheme == .light
         )
-        return Group {
-            if fadesUpcoming && index > clampedCurrentLine {
-                line.mask {
-                    LinearGradient(
-                        stops: [
-                            .init(color: .black, location: 0),
-                            .init(color: .black.opacity(0.78), location: 0.48),
-                            .init(color: .clear, location: 1)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
+        .opacity(onPicture && !amberImmersionKaraoke && followsPlayback && !isCurrent
+                 && lookup.selection?.lineIndex != index ? 0.38 : 1)
+        .background {
+            if isCurrent {
+                GeometryReader { geometry in
+                    let frame = geometry.frame(in: .named(KaraokeWordAnchor.spaceName(for: clip.id)))
+                    Color.clear.preference(
+                        key: KaraokeWordGeometryPreference.self,
+                        value: KaraokeWordGeometry(
+                            anchor: KaraokeWordAnchor(clipID: clip.id, lineIndex: index, tokenIndex: nil),
+                            frame: frame
+                        )
                     )
+                    .preference(key: ActiveKaraokeSentenceFrame.self, value: frame)
                 }
-                .opacity(0.58)
-            } else {
-                line
             }
         }
-    }
-
-    private func follow(_ index: Int, proxy: ScrollViewProxy) {
-        guard clip.lines.indices.contains(index) else { return }
-        lastEvaluatedWord = nil
-        sentenceScrollUntil = Date.now.addingTimeInterval(reduceMotion ? 0 : 0.45)
-        let anchor = followAnchor(for: index)
-        if reduceMotion {
-            proxy.scrollTo(index, anchor: anchor)
-        } else {
-            withAnimation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.45)) {
-                proxy.scrollTo(index, anchor: anchor)
-            }
-        }
-    }
-
-    /// The opening line begins at the top of the karaoke well. Once a previous line
-    /// exists, the active line settles in the middle and the transcript moves around it.
-    private func followAnchor(for lineIndex: Int) -> UnitPoint {
-        lineIndex == clip.lines.startIndex ? .top : .center
     }
 
     private var lineStack: some View {
@@ -273,12 +297,59 @@ struct LiveTranscriptPanel: View {
     }
 
     private func isPlayingLine(_ index: Int) -> Bool {
-        guard isPlaying, index == currentLine, let line = clip.lines[safe: index] else { return false }
+        guard index == currentLine, let line = clip.lines[safe: index] else { return false }
         return currentTime >= line.start && currentTime < line.end
     }
 
     private var visibleLines: [Int] {
         onlyCurrentLine ? [currentLine] : Array(clip.lines.indices)
+    }
+}
+
+private struct KaraokeReadingBottomInsetKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 0
+}
+
+private struct KaraokeQuickToggleInGutterKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+private struct PortraitKaraokeSizeKey: EnvironmentKey {
+    static let defaultValue: KaraokeSizePreset? = nil
+}
+
+private struct KaraokeSentenceWidthKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 0
+}
+
+private struct SmallKaraokePointSizeKey: EnvironmentKey {
+    static let defaultValue: CGFloat? = nil
+}
+
+extension EnvironmentValues {
+    var karaokeReadingBottomInset: CGFloat {
+        get { self[KaraokeReadingBottomInsetKey.self] }
+        set { self[KaraokeReadingBottomInsetKey.self] = newValue }
+    }
+
+    var karaokeQuickToggleInGutter: Bool {
+        get { self[KaraokeQuickToggleInGutterKey.self] }
+        set { self[KaraokeQuickToggleInGutterKey.self] = newValue }
+    }
+
+    var portraitKaraokeSize: KaraokeSizePreset? {
+        get { self[PortraitKaraokeSizeKey.self] }
+        set { self[PortraitKaraokeSizeKey.self] = newValue }
+    }
+
+    var karaokeSentenceWidth: CGFloat {
+        get { self[KaraokeSentenceWidthKey.self] }
+        set { self[KaraokeSentenceWidthKey.self] = newValue }
+    }
+
+    var smallKaraokePointSize: CGFloat? {
+        get { self[SmallKaraokePointSizeKey.self] }
+        set { self[SmallKaraokePointSizeKey.self] = newValue }
     }
 }
 
@@ -308,7 +379,7 @@ extension EnvironmentValues {
 nonisolated struct KaraokeWordAnchor: Hashable, Sendable {
     let clipID: String
     let lineIndex: Int
-    let tokenIndex: Int
+    let tokenIndex: Int?
 
     static func spaceName(for clipID: String) -> String { "karaoke-viewport-" + clipID }
 }
@@ -321,13 +392,23 @@ nonisolated struct KaraokeWordGeometry: Equatable, Sendable {
 nonisolated struct KaraokeWordGeometryPreference: PreferenceKey {
     static let defaultValue: KaraokeWordGeometry? = nil
     static func reduce(value: inout KaraokeWordGeometry?, nextValue: () -> KaraokeWordGeometry?) {
-        if let next = nextValue() { value = next }
+        guard let next = nextValue() else { return }
+        if value?.anchor.tokenIndex == nil || next.anchor.tokenIndex != nil { value = next }
     }
 }
 
-nonisolated struct KaraokeLineHeightPreference: PreferenceKey {
-    static let defaultValue: [Int: CGFloat] = [:]
-    static func reduce(value: inout [Int: CGFloat], nextValue: () -> [Int: CGFloat]) {
+nonisolated struct KaraokeViewportPreference: PreferenceKey {
+    static func pageSpace(for clipID: String) -> String { "karaoke-page-\(clipID)" }
+
+    static let defaultValue: [String: CGRect] = [:]
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
         value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+
+private nonisolated struct ActiveKaraokeSentenceFrame: PreferenceKey {
+    static let defaultValue: CGRect? = nil
+    static func reduce(value: inout CGRect?, nextValue: () -> CGRect?) {
+        if let next = nextValue() { value = next }
     }
 }

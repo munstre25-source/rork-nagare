@@ -3,6 +3,7 @@
 import argparse
 import json
 from pathlib import Path
+from catalog_word_definitions import enrich_clip
 from repair_word_timing_catalog import configuration,request_json
 from repair_word_timing_local import maintenance_headers
 
@@ -44,15 +45,23 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--draft-directory",type=Path,required=True)
     parser.add_argument("--reviews",type=Path,required=True)
+    parser.add_argument("--batch-size",type=int,default=20,choices=range(1,21),
+                        help="Reviewed clips per ingest request (maximum 20)")
     parser.add_argument("--apply",action="store_true")
     parser.add_argument("--use-existing-vault",action="store_true")
-    args=parser.parse_args();clips=[]
+    args=parser.parse_args();clips=[];held=[]
     for review in json.loads(args.reviews.read_text()):
         draft=args.draft_directory/(review["id"]+".json");clip=reviewed_clip(json.loads(draft.read_text()),review)
-        (args.draft_directory/(clip["id"]+"-reviewed.json")).write_text(json.dumps(clip,ensure_ascii=False,indent=2));clips.append(clip)
-    if not args.apply:print(json.dumps({"reviewed":len(clips),"published":0}));return
+        gaps=enrich_clip(clip)
+        (args.draft_directory/(clip["id"]+"-reviewed.json")).write_text(json.dumps(clip,ensure_ascii=False,indent=2))
+        if gaps:
+            held.append({"id":clip["id"],"missingWordDefinitions":gaps})
+        else:
+            clips.append(clip)
+    print(json.dumps({"ready":len(clips),"held":held},ensure_ascii=False))
+    if not args.apply or not clips:return
     base,anon=configuration();headers=maintenance_headers(base,anon,args.use_existing_vault);receipts=[]
-    for i in range(0,len(clips),5):
-        receipt=request_json(base+"/functions/v1/ingest-local-clips",headers,{"clips":clips[i:i+5]},timeout=180);receipts.append(receipt);print(json.dumps(receipt),flush=True)
+    for i in range(0,len(clips),args.batch_size):
+        receipt=request_json(base+"/functions/v1/ingest-local-clips",headers,{"clips":clips[i:i+args.batch_size]},timeout=180);receipts.append(receipt);print(json.dumps(receipt),flush=True)
     args.reviews.with_suffix('.receipts.json').write_text(json.dumps(receipts,ensure_ascii=False,indent=2))
 if __name__=="__main__":main()

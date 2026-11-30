@@ -1,5 +1,87 @@
 import SwiftUI
 
+struct KaraokeQuickSettingsToggle: View {
+    let onPicture: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(PlayerPrefs.karaokeQuickControlsExpandedKey) private var expanded = false
+
+    var body: some View {
+        Button {
+            Haptics.selection()
+            withAnimation(reduceMotion ? nil : Motion.karaokeAids) { expanded.toggle() }
+        } label: {
+            Image(systemName: "slider.horizontal.3")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(onPicture ? Color.white : Color.secondary)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(expanded ? "Hide karaoke quick settings" : "Show karaoke quick settings")
+    }
+}
+
+/// Collapses to one button, sharing the transcript's width without covering its text.
+struct KaraokeQuickControls: View {
+    @Binding var automaticFollow: Bool
+    let onPicture: Bool
+    var showsToggle = true
+    let onResumeFollow: () -> Void
+
+    @Environment(AppModel.self) private var app
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(PlayerPrefs.karaokeQuickControlsExpandedKey) private var expanded = false
+
+    var body: some View {
+        HStack(spacing: 2) {
+            if showsToggle {
+                KaraokeQuickSettingsToggle(onPicture: onPicture)
+            }
+            if expanded {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        let furigana = app.profile.furiganaMode
+                        chip(furigana == .unknownOnly ? "Furigana · Unknown" : "Furigana",
+                             selected: furigana.showsAny, value: furigana.title) { app.cycleFuriganaMode() }
+                        chip("Romaji", selected: app.profile.showRomaji) { app.setShowRomaji(!app.profile.showRomaji) }
+                        let english = app.profile.subtitleDisplay.english
+                        chip(english == .onTap ? "English · On tap" : "English", selected: english != .hidden) {
+                            app.setEnglishVisibility(english == .hidden ? .shown : .hidden)
+                        }
+                        chip("Auto-sync", selected: automaticFollow) {
+                            if !automaticFollow { onResumeFollow() }
+                            automaticFollow.toggle()
+                        }
+                    }
+                    .padding(.leading, showsToggle ? 0 : 12)
+                    .padding(.trailing, 8)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(height: 44)
+    }
+
+    private func chip(_ title: String, selected: Bool, value: String? = nil, action: @escaping () -> Void) -> some View {
+        Button {
+            Haptics.selection()
+            withAnimation(reduceMotion ? nil : Motion.karaokeAids) { action() }
+        } label: {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(onPicture ? Color.white : (selected ? Color.studyAccent : Color.primary))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(selected ? Color.jojoOrange.opacity(0.20) : (onPicture ? Color.black.opacity(0.6) : Color.fieldFill), in: Capsule())
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityValue(value ?? (selected ? "On" : "Off"))
+    }
+}
+
 /// A one-time invitation in the karaoke area, plus a one-tap furigana chip.
 /// Regular controls live behind the captions button.
 struct SubtitleLearningControls: View {
@@ -125,10 +207,6 @@ struct SubtitleLearningSettingsSheet: View {
                         Text("Tap to reveal").tag(EnglishVisibility.onTap)
                         Text("Hidden").tag(EnglishVisibility.hidden)
                     }
-                    Toggle("Tap words to look up", isOn: Binding(
-                        get: { app.profile.tapWordsEnabled },
-                        set: { app.setTapWordsEnabled($0) }
-                    ))
                 }
 
                 Section {

@@ -65,6 +65,47 @@ struct ImmersionTests {
 
     // MARK: Timing modes
 
+    @Test func sentenceStudyBoundsStayInsideClip() {
+        let clip = makeClip(lines: [
+            Line(tokens: [], translation: "", start: -1, end: 1),
+            Line(tokens: [], translation: "", start: 2, end: 20),
+            Line(tokens: [], translation: "", start: .nan, end: 2),
+        ])
+        let player = SimulatedClipPlayer(clip: clip)
+        #expect(player.sentenceRange(at: 0) == 0...1)
+        #expect(player.sentenceRange(at: 1) == 2...player.duration)
+        #expect(player.sentenceRange(at: 2) == nil)
+        #expect(player.sentenceRange(at: 3) == nil)
+    }
+
+    @Test func savedSentenceFindsNearestMatchingLineAfterTranscriptChanges() {
+        let token = Token(surface: "はい", romaji: "hai", start: 0, end: 1, pos: "expression")
+        let first = Line(tokens: [token], translation: "Yes", start: 0, end: 1)
+        let second = Line(tokens: [token], translation: "Yes", start: 2, end: 3)
+        let clip = makeClip(lines: [first, second])
+        let saved = SavedStudySentence(clip: clip, lineIndex: 1, line: second)
+        var changed = clip
+        changed.lines = [first, first, second]
+        #expect(saved.sourceIndex(in: changed) == 2)
+        changed.lines = []
+        #expect(saved.sourceIndex(in: changed) == nil)
+        #expect(saved.translation == "Yes")
+    }
+
+    @Test func exploreJLPTFilterUsesAStableDominantLevelAndIgnoresUnknownTags() {
+        let tokens = [
+            Token(surface: "猫", romaji: "neko", start: 0, end: 1, pos: "noun", jlpt: "N5"),
+            Token(surface: "例", romaji: "rei", start: 1, end: 2, pos: "noun", jlpt: "n3"),
+            Token(surface: "もの", romaji: "mono", start: 2, end: 3, pos: "noun", jlpt: "unknown"),
+        ]
+        let clip = makeClip(lines: [Line(tokens: tokens, translation: "", start: 0, end: 3)])
+        var filter = ExploreFilters()
+        filter.jlpt = .n3
+        #expect(filter.matches(clip, finishedClipIds: [String]()))
+        filter.jlpt = .n5
+        #expect(!filter.matches(clip, finishedClipIds: [String]()))
+    }
+
     @Test func lineTimingDecodesAndDisablesWordHighlight() throws {
         let json = """
         {"tokens":[{"surface":"こんにちは","romaji":"konnichiwa","start":1,"end":3,"pos":"expression"}],
@@ -84,7 +125,7 @@ struct ImmersionTests {
         #expect(line.hasWordTiming)
     }
 
-    @Test func tokenIndexUsesVerifiedWordsOrLandscapeFallback() {
+    @Test func tokenIndexRequiresWordAlignment() {
         let tokens = [
             Token(surface: "今日", reading: "きょう", romaji: "kyou", start: 0.0, end: 0.6, pos: "noun"),
             Token(surface: "は", romaji: "wa", start: 0.6, end: 0.9, pos: "particle"),
@@ -93,10 +134,29 @@ struct ImmersionTests {
         let wordClip = makeClip(lines: [Line(tokens: tokens, translation: "Sunny today", start: 0, end: 1.6)])
         #expect(PlaybackUI.tokenIndex(clip: wordClip, line: 0, time: 0.3) == 0)
         #expect(PlaybackUI.tokenIndex(clip: wordClip, line: 0, time: 1.2) == 2)
+        #expect(PlaybackUI.tokenIndex(clip: wordClip, line: 0, time: 0.6) == 1)
+        #expect(PlaybackUI.tokenIndex(clip: wordClip, line: 0, time: 1.6) == nil)
 
         let lineClip = makeClip(lines: [Line(tokens: tokens, translation: "Sunny today", start: 0, end: 1.6, timing: "line")])
-        #expect(PlaybackUI.tokenIndex(clip: lineClip, line: 0, time: 0.3) == 0)
-        #expect(PlaybackUI.tokenIndex(clip: lineClip, line: 0, time: 1.2) == 2)
+        #expect(PlaybackUI.tokenIndex(clip: lineClip, line: 0, time: 0.3) == nil)
+        #expect(PlaybackUI.tokenIndex(clip: lineClip, line: 0, time: 1.2) == nil)
+    }
+
+    @Test func transcriptKeepsThePriorSentenceUntilTheNextOneStarts() {
+        let first = Line(
+            tokens: [Token(surface: "はい", romaji: "hai", start: 0, end: 1, pos: "expression")],
+            translation: "Yes", start: 0, end: 1, timing: "word"
+        )
+        let second = Line(
+            tokens: [Token(surface: "いいえ", romaji: "iie", start: 1.25, end: 2, pos: "expression")],
+            translation: "No", start: 1.25, end: 2, timing: "word"
+        )
+        let clip = makeClip(lines: [first, second])
+        #expect(clip.lineIndex(at: 0.9) == 0)
+        #expect(clip.lineIndex(at: 1.1) == 0)
+        #expect(PlaybackUI.tokenIndex(clip: clip, line: 0, time: 1.1) == nil)
+        #expect(clip.lineIndex(at: 1.25) == 1)
+        #expect(PlaybackUI.tokenIndex(clip: clip, line: 1, time: 1.25) == 0)
     }
 
     @Test func wordCursorStopsDuringRealPausesInsteadOfHoldingThePreviousWord() {
@@ -121,15 +181,15 @@ struct ImmersionTests {
         #expect(tokens[1].isPunctuation)
     }
 
-    @Test func invalidTokenTimingGetsEstimatedLandscapeKaraoke() {
+    @Test func invalidTokenTimingUsesSentenceKaraoke() {
         let tokens = [
             Token(surface: "あ", romaji: "a", start: 0.0, end: 0.5, pos: "interjection"),
             Token(surface: "ね", romaji: "ne", start: 0.5, end: 0.5, pos: "particle"),
         ]
         let clip = makeClip(lines: [Line(tokens: tokens, translation: "Ah", start: 0, end: 1)])
         #expect(!clip.lines[0].hasWordTiming)
-        #expect(PlaybackUI.tokenIndex(clip: clip, line: 0, time: 0.2) == 0)
-        #expect(PlaybackUI.tokenIndex(clip: clip, line: 0, time: 0.7) == 1)
+        #expect(PlaybackUI.tokenIndex(clip: clip, line: 0, time: 0.2) == nil)
+        #expect(PlaybackUI.tokenIndex(clip: clip, line: 0, time: 0.7) == nil)
     }
 
     @Test func punctuationAliasesDoNotDisableWordKaraoke() {
@@ -144,7 +204,7 @@ struct ImmersionTests {
         #expect(PlaybackUI.tokenIndex(clip: makeClip(lines: [line]), line: 0, time: 1.2) == 1)
     }
 
-    @Test func repeatedSentenceWindowsUseEstimatedLandscapeKaraoke() {
+    @Test func repeatedSentenceWindowsStayAtSentenceLevel() {
         let tokens = [
             Token(surface: "今日", romaji: "kyou", start: 0, end: 2, pos: "noun"),
             Token(surface: "です", romaji: "desu", start: 0, end: 2, pos: "auxiliary"),
@@ -152,8 +212,8 @@ struct ImmersionTests {
         let line = Line(tokens: tokens, translation: "Today.", start: 0, end: 2, timing: "word")
         #expect(!line.hasWordTiming)
         let clip = makeClip(lines: [line])
-        #expect(PlaybackUI.tokenIndex(clip: clip, line: 0, time: 0.4) == 0)
-        #expect(PlaybackUI.tokenIndex(clip: clip, line: 0, time: 1.4) == 1)
+        #expect(PlaybackUI.tokenIndex(clip: clip, line: 0, time: 0.4) == nil)
+        #expect(PlaybackUI.tokenIndex(clip: clip, line: 0, time: 1.4) == nil)
     }
 
     @Test func emptyAndOutOfBoundsTokenTimesDoNotClaimWordSync() {
@@ -161,7 +221,7 @@ struct ImmersionTests {
         let token = Token(surface: "はい", romaji: "hai", start: 3, end: 4, pos: "expression")
         let line = Line(tokens: [token], translation: "Yes", start: 0, end: 1, timing: "word")
         #expect(!line.hasWordTiming)
-        #expect(PlaybackUI.tokenIndex(clip: makeClip(lines: [line]), line: 0, time: 0.5) == 0)
+        #expect(PlaybackUI.tokenIndex(clip: makeClip(lines: [line]), line: 0, time: 0.5) == nil)
     }
 
     @Test func portraitSentenceTimingRemainsSentenceLevel() {

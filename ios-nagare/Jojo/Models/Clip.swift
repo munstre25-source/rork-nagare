@@ -132,6 +132,12 @@ nonisolated struct Token: Codable, Hashable, Sendable {
                 || "ー〜".unicodeScalars.contains($0)
         }
     }
+
+    var isDictionaryWord: Bool {
+        !isPunctuation && surface.unicodeScalars.contains {
+            $0.value != 0x30FC && CharacterSet.alphanumerics.contains($0)
+        }
+    }
 }
 
 /// A transcript line with its translation and timing.
@@ -146,9 +152,8 @@ nonisolated struct Line: Codable, Hashable, Sendable {
 
     var text: String { tokens.map(\.surface).joined() }
 
-    /// False for sentence timing or unusable legacy token times. The player preserves this
-    /// distinction so verified word timestamps remain authoritative; landscape karaoke may
-    /// derive a display-only cursor from the trusted sentence window.
+    /// False for sentence timing or unusable legacy token times. Those lines use a
+    /// sentence cue instead of a synthetic word cursor.
     var hasWordTiming: Bool {
         guard timing != "line", start.isFinite, end.isFinite, end > start else { return false }
         let spoken = tokens.filter { !$0.isPunctuation && !$0.surface.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -168,6 +173,16 @@ nonisolated struct Line: Codable, Hashable, Sendable {
         }
         return true
     }
+}
+
+/// An estimate from distinct transcript vocabulary marked Known or Easy in Vocab.
+nonisolated struct ClipVocabularyCoverage: Sendable {
+    let known: Int
+    let total: Int
+
+    var notKnown: Int { total - known }
+    var percent: Int { Int((100 * Double(known) / Double(total)).rounded()) }
+    var distanceFromComfortable: Int { abs(93 - percent) }
 }
 
 /// A short video clip with its full transcript.
@@ -206,10 +221,12 @@ nonisolated struct Clip: Codable, Hashable, Identifiable, Sendable {
     var dominantJLPT: String? {
         var counts: [String: Int] = [:]
         for token in lines.flatMap(\.tokens) where token.tappable {
-            guard let level = token.jlpt?.uppercased(), !level.isEmpty else { continue }
+            guard let level = token.jlpt?.uppercased(), ["N1", "N2", "N3", "N4", "N5"].contains(level) else { continue }
             counts[level, default: 0] += 1
         }
-        return counts.max(by: { $0.value < $1.value })?.key
+        return counts.max(by: { a, b in
+            a.value == b.value ? a.key > b.key : a.value < b.value
+        })?.key
     }
 
     /// True when `videoId` looks like a real 11-character YouTube ID.
@@ -264,12 +281,7 @@ nonisolated struct Clip: Codable, Hashable, Identifiable, Sendable {
     }
 
     func lineIndex(at time: Double) -> Int {
-        guard !lines.isEmpty else { return 0 }
-        var index = 0
-        for (i, line) in lines.enumerated() where line.start - 0.45 <= time {
-            index = i
-        }
-        return index
+        lines.lastIndex { $0.start <= time } ?? 0
     }
 }
 

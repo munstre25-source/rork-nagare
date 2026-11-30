@@ -10,6 +10,7 @@ final class YouTubeClipPlayer: NSObject, ClipPlayer, WKScriptMessageHandler {
     let clip: Clip
     private(set) var currentTime: Double = 0
     private(set) var isPlaying = false
+    private(set) var seekRevision = 0
     private(set) var rate: Double = 1
     private(set) var isMuted = false
     private(set) var loopRange: ClosedRange<Double>?
@@ -18,6 +19,7 @@ final class YouTubeClipPlayer: NSObject, ClipPlayer, WKScriptMessageHandler {
     /// Until then the web view stays invisible, so YouTube's own pages — the bot check,
     /// "Sign in", error slates — are never shown inside Jojo.
     private(set) var hasRenderedVideo = false
+    private(set) var needsUserPlayback = false
     /// True after the IFrame API reports an embed/playability error.
     private(set) var embedFailed = false
     /// The last IFrame player error code (2, 5, 100, 101, 150…), for on-screen diagnostics.
@@ -33,6 +35,8 @@ final class YouTubeClipPlayer: NSObject, ClipPlayer, WKScriptMessageHandler {
     /// Learner intent is observable so every play/pause control updates immediately,
     /// even while the YouTube embed is still buffering or acknowledging the command.
     private var wantsPlay = false
+    @ObservationIgnored private var pauseAcknowledgementUntil = Date.distantPast
+    @ObservationIgnored private var pendingSeek: (time: Double, until: Date)?
     @ObservationIgnored private var watchAccumulator: Double = 0
     @ObservationIgnored private var didFinish = false
     @ObservationIgnored private var clock: Double = 0
@@ -41,9 +45,6 @@ final class YouTubeClipPlayer: NSObject, ClipPlayer, WKScriptMessageHandler {
     @ObservationIgnored private var lastReportedTime: Double = -1
     @ObservationIgnored private var lastProgressAt = Date()
     @ObservationIgnored private var currentWebView: WKWebView?
-    /// The YouTubeSession generation the current web view was built in. Observed: the host
-    /// view keys on it, so a rebuilt web view (fresh visitor session) is attached at once.
-    private(set) var sessionGeneration = -1
     var webView: WKWebView {
         if let currentWebView { return currentWebView }
         let view = makeWebView()
@@ -54,10 +55,6 @@ final class YouTubeClipPlayer: NSObject, ClipPlayer, WKScriptMessageHandler {
     @ObservationIgnored private var autoRetryTask: Task<Void, Never>?
     @ObservationIgnored private var autoRetries = 0
     @ObservationIgnored private var ladderTask: Task<Void, Never>?
-    /// Prewarmed (next-clip) players load without autoplaying: two simultaneous playback
-    /// sessions from one embedder look abusive to YouTube and can trigger error 150 storms.
-    @ObservationIgnored private var autoplaysOnLoad = true
-
     private static let pollMilliseconds = 33
     /// How long a video may take to become ready once YouTube's API script has loaded.
     private static let readyTimeout: Duration = .seconds(15)
@@ -67,14 +64,8 @@ final class YouTubeClipPlayer: NSObject, ClipPlayer, WKScriptMessageHandler {
     /// How long playback may sit at the same time after play was requested.
     private static let stallTimeout: TimeInterval = 15
 
-    /// How the player page is loaded. Some devices (notably certain iOS 26 WebKit builds) reject
-    /// the local-HTML embed with error 150 for every video while others play it fine, so on error
-    /// we walk down this ladder of loading strategies — each fixes a different known failure:
-    /// 1. RMF "local HTML" pattern: bundle-ID baseURL identifies the app.
-    /// 2. youtube-nocookie iframe host: some embedder-identity failures.
-    /// 3. youtube-nocookie baseURL: the fix reported for device-only error 150.
-    /// 4. Direct navigation to the embed URL with an explicit Referer header (RMF pattern 2):
-    ///    immune to WebKit dropping the Referer on cross-origin iframe requests.
+    /// Integration retries retain the bundle-ID identity. The final strategy sends the
+    /// Referer explicitly on a direct navigation to the documented embed URL.
     private enum EmbedLoad: Equatable {
         case iframeAPI(host: String, baseURL: String)
         case directEmbed
@@ -84,7 +75,6 @@ final class YouTubeClipPlayer: NSObject, ClipPlayer, WKScriptMessageHandler {
         [
             .iframeAPI(host: "https://www.youtube.com", baseURL: appReferrer),
             .iframeAPI(host: "https://www.youtube-nocookie.com", baseURL: appReferrer),
-            .iframeAPI(host: "https://www.youtube-nocookie.com", baseURL: "https://www.youtube-nocookie.com/"),
             .directEmbed,
         ]
     }
@@ -97,11 +87,9 @@ final class YouTubeClipPlayer: NSObject, ClipPlayer, WKScriptMessageHandler {
     private var sourceStart: Double { clip.sourceStartSec ?? 0 }
     var playbackRequested: Bool { wantsPlay }
 
-    init(clip: Clip, autoplaysOnLoad: Bool = true) {
+    init(clip: Clip) {
         self.clip = clip
-        self.autoplaysOnLoad = autoplaysOnLoad
         super.init()
-        sessionGeneration = YouTubeSession.shared.generation
     }
 
     private static let mediaSizeScript = """
@@ -127,9 +115,6 @@ final class YouTubeClipPlayer: NSObject, ClipPlayer, WKScriptMessageHandler {
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
         config.allowsPictureInPictureMediaPlayback = false
-        // Present as Mobile Safari (same engine). A bare WKWebView UA gets YouTube's stricter
-        // bot screening; the app is still identified to YouTube by the Referer (RMF).
-        config.applicationNameForUserAgent = "Version/26.0 Mobile/15E148 Safari/604.1"
         if #available(iOS 15.4, *) {
             config.preferences.isElementFullscreenEnabled = false
         }
@@ -140,9 +125,7 @@ final class YouTubeClipPlayer: NSObject, ClipPlayer, WKScriptMessageHandler {
                                                                injectionTime: .atDocumentEnd,
                                                                forMainFrameOnly: false))
         // In-memory cookie jar shared by all embeds; see YouTubeSession for why.
-        YouTubeSession.shared.purgeLegacyStoreOnce()
         config.websiteDataStore = YouTubeSession.shared.store
-        if sessionGeneration != YouTubeSession.shared.generation { sessionGeneration = YouTubeSession.shared.generation }
         didInstallDirectBridge = false
         let view = WKWebView(frame: .zero, configuration: config)
         view.isOpaque = false
@@ -153,9 +136,7 @@ final class YouTubeClipPlayer: NSObject, ClipPlayer, WKScriptMessageHandler {
         return view
     }
 
-    /// Restarts loading from the first ladder strategy. If the shared YouTube session was
-    /// reset since this web view was built, the web view is rebuilt in the fresh session —
-    /// a web view's cookie jar is fixed at creation.
+    /// Restarts loading from the first embed strategy using the shared browser session.
     private func reloadFromStart() {
         loadWatchdog?.cancel()
         loadAttempt = 0
@@ -163,17 +144,11 @@ final class YouTubeClipPlayer: NSObject, ClipPlayer, WKScriptMessageHandler {
         embedErrorCode = nil
         isReady = false
         hasRenderedVideo = false
+        needsUserPlayback = false
         didFinish = false
         lastProgressAt = Date()
-        if let old = currentWebView, sessionGeneration != YouTubeSession.shared.generation {
-            old.stopLoading()
-            old.configuration.userContentController.removeScriptMessageHandler(forName: "yt")
-            old.removeFromSuperview()
-            currentWebView = nil
-            _ = webView // builds in the new session and loads
-        } else {
-            loadEmbed(in: webView)
-        }
+        if let currentWebView { loadEmbed(in: currentWebView) }
+        else { _ = webView }
     }
 
     /// YouTube's Required Minimum Functionality for iOS WebViews: load the player page with
@@ -194,6 +169,7 @@ final class YouTubeClipPlayer: NSObject, ClipPlayer, WKScriptMessageHandler {
         apiLoaded = false
         isReady = false
         hasRenderedVideo = false
+        needsUserPlayback = false
         embedErrorCode = nil
         let attempt = Self.embedLadder[min(loadAttempt, Self.embedLadder.count - 1)]
         loadMode = attempt
@@ -203,7 +179,7 @@ final class YouTubeClipPlayer: NSObject, ClipPlayer, WKScriptMessageHandler {
                 embedFailed = true
                 return
             }
-            view.loadHTMLString(Self.playerHTML(videoId: videoId, host: host, origin: Self.appReferrer, autoplay: autoplaysOnLoad), baseURL: base)
+            view.loadHTMLString(Self.playerHTML(videoId: videoId, host: host, origin: Self.appReferrer), baseURL: base)
         case .directEmbed:
             installDirectBridge(in: view)
             // No `origin` param here: the embed page is the top-level document, so a foreign
@@ -212,9 +188,9 @@ final class YouTubeClipPlayer: NSObject, ClipPlayer, WKScriptMessageHandler {
             components.queryItems = [
                 URLQueryItem(name: "enablejsapi", value: "1"),
                 URLQueryItem(name: "playsinline", value: "1"),
-                URLQueryItem(name: "autoplay", value: autoplaysOnLoad ? "1" : "0"),
+                URLQueryItem(name: "autoplay", value: "0"),
                 URLQueryItem(name: "mute", value: "1"),
-                URLQueryItem(name: "controls", value: "0"),
+                URLQueryItem(name: "controls", value: "1"),
                 URLQueryItem(name: "rel", value: "0"),
                 URLQueryItem(name: "modestbranding", value: "1"),
                 URLQueryItem(name: "iv_load_policy", value: "3"),
@@ -317,14 +293,19 @@ final class YouTubeClipPlayer: NSObject, ClipPlayer, WKScriptMessageHandler {
 
     /// Manual "Try again": restarts the loading ladder from the first strategy.
     func retry() {
+        autoRetryTask?.cancel()
+        ladderTask?.cancel()
+        wantsPlay = true
+        needsUserPlayback = false
         reloadFromStart()
+        startPolling()
     }
 
     /// Failure of this load attempt: stop, surface the code, tell PlaybackHealth (which
     /// gates on environment health before blocking/reporting) — then self-heal. A fresh
     /// embed session shortly after fixes the transient 150s and never-ready sessions that
     /// plague iOS 26.x WebKit, so the learner sees the poster for ~20s instead of a dead
-    /// failure card. Only code 100 (video removed) never retries.
+    /// failure card. Definitive refusals skip the per-video retry.
     private func fail(code: Int) {
         loadWatchdog?.cancel()
         poller?.cancel()
@@ -334,12 +315,14 @@ final class YouTubeClipPlayer: NSObject, ClipPlayer, WKScriptMessageHandler {
         isPlaying = false
         embedErrorCode = code
         embedFailed = true
+        needsUserPlayback = false
         let limited = YouTubeSession.shared.isLimited
         // 152/153 are app-identity errors that would hit every video; never blame a clip for them.
         // Nor while the whole network is limited: then no video is at fault.
-        if !limited, PlaybackHealth.definitiveCodes.contains(code) || code < 0 {
+        if resumeOnRetry && !limited, PlaybackHealth.definitiveCodes.contains(code) || code < 0 {
             PlaybackHealth.recordFailure(clip: clip, code: code)
         }
+        guard resumeOnRetry else { return }
         if limited, code != 100 {
             // One slow probe on the clip on screen; the first frame that plays lifts the limit.
             autoRetryTask?.cancel()
@@ -347,57 +330,56 @@ final class YouTubeClipPlayer: NSObject, ClipPlayer, WKScriptMessageHandler {
                 try? await Task.sleep(for: YouTubeSession.probeInterval)
                 guard let self, !Task.isCancelled, self.embedFailed else { return }
                 self.wantsPlay = resumeOnRetry
-                if resumeOnRetry { self.isPlaying = true }
                 self.reloadFromStart()
                 if resumeOnRetry { self.startPolling() }
             }
             return
         }
-        guard code != 100, autoRetries < 2 else { return }
+        guard !PlaybackHealth.definitiveCodes.contains(code), autoRetries < 2 else { return }
         autoRetryTask?.cancel()
         autoRetryTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(20))
             guard let self, !Task.isCancelled, self.embedFailed else { return }
             self.autoRetries += 1
             self.wantsPlay = resumeOnRetry
-            if resumeOnRetry { self.isPlaying = true }
             self.reloadFromStart()
             if resumeOnRetry { self.startPolling() }
         }
     }
 
-    private static func playerHTML(videoId: String, host: String, origin: String, autoplay: Bool) -> String {
+    private static func playerHTML(videoId: String, host: String, origin: String) -> String {
         """
         <!DOCTYPE html><html><head>
         <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
         <meta name="referrer" content="strict-origin-when-cross-origin">
         <style>html,body{margin:0;padding:0;background:#000;height:100%;overflow:hidden}#p{position:absolute;inset:0;width:100%;height:100%}</style>
         </head><body><div id="p"></div>
-        <script src="https://www.youtube.com/iframe_api"></script>
         <script>
         var player;
         function post(m){window.webkit.messageHandlers.yt.postMessage(m);}
-        function hideSourceCaptions(){try{if(player&&player.getOptions&&player.unloadModule&&player.getOptions().indexOf('captions')>=0){player.unloadModule('captions');}}catch(e){}}
         function onYouTubeIframeAPIReady(){
           post({e:'api'});
           player=new YT.Player('p',{
             host:'\(host)',
             videoId:'\(videoId)',
             playerVars:{
-              playsinline:1,controls:0,rel:0,modestbranding:1,fs:0,
-              iv_load_policy:3,cc_load_policy:0,enablejsapi:1,autoplay:\(autoplay ? 1 : 0),mute:1,
+              playsinline:1,controls:1,rel:0,modestbranding:1,fs:0,
+              iv_load_policy:3,cc_load_policy:0,enablejsapi:1,autoplay:0,mute:1,
               origin:'\(origin)',widget_referrer:'\(origin)'
             },
             events:{
-              onReady:function(){hideSourceCaptions();post({e:'ready'});},
-              onStateChange:function(ev){hideSourceCaptions();post({e:'state',v:ev.data});},
-              onApiChange:function(){hideSourceCaptions();},
+              onReady:function(){post({e:'ready'});},
+              onStateChange:function(ev){post({e:'state',v:ev.data});},
+              onAutoplayBlocked:function(){post({e:'autoplayBlocked'});},
               onError:function(ev){post({e:'error',v:ev.data});}
             }
           });
           var f=document.querySelector('iframe'); if(f){f.setAttribute('referrerpolicy','strict-origin-when-cross-origin');}
         }
         function nTime(){ if(player&&player.getCurrentTime){post({e:'time',v:player.getCurrentTime()});} }
+        var api=document.createElement('script');
+        api.src='https://www.youtube.com/iframe_api';
+        document.head.appendChild(api);
         </script></body></html>
         """
     }
@@ -405,8 +387,8 @@ final class YouTubeClipPlayer: NSObject, ClipPlayer, WKScriptMessageHandler {
     func play() {
         guard !embedFailed else { return }
         wantsPlay = true
+        pauseAcknowledgementUntil = .distantPast
         didFinish = false
-        isPlaying = true
         lastProgressAt = Date()
         // Start muted so iOS allows autoplay; unmute once playback actually begins if desired.
         runCommand("mute")
@@ -415,14 +397,14 @@ final class YouTubeClipPlayer: NSObject, ClipPlayer, WKScriptMessageHandler {
     }
 
     func pause() {
+        if isPlaying || wantsPlay { pauseAcknowledgementUntil = .now.addingTimeInterval(2) }
         wantsPlay = false
         isPlaying = false
         runCommand("pauseVideo")
-        poller?.cancel()
-        poller = nil
     }
 
     func seek(to time: Double) {
+        seekRevision &+= 1
         PlaybackUI.jump(
             to: time,
             duration: duration,
@@ -432,6 +414,7 @@ final class YouTubeClipPlayer: NSObject, ClipPlayer, WKScriptMessageHandler {
             token: &spokenToken
         )
         clock = currentTime
+        pendingSeek = (currentTime, .now.addingTimeInterval(2))
         // A seek can jump the reported clock without decoding a single frame.
         lastReportedTime = -1
         lastProgressAt = Date()
@@ -458,6 +441,8 @@ final class YouTubeClipPlayer: NSObject, ClipPlayer, WKScriptMessageHandler {
         autoRetryTask?.cancel()
         ladderTask?.cancel()
         pause()
+        poller?.cancel()
+        poller = nil
         onFinished = nil
         onWatchTick = nil
         currentWebView?.configuration.userContentController.removeScriptMessageHandler(forName: "yt")
@@ -528,8 +513,25 @@ final class YouTubeClipPlayer: NSObject, ClipPlayer, WKScriptMessageHandler {
             runCommand("mute")
             runCommand("seekTo", "\(sourceStart + currentTime),true")
             if wantsPlay { play() }
+        case "autoplayBlocked":
+            guard isReady, wantsPlay, !embedFailed else { return }
+            wantsPlay = false
+            isPlaying = false
+            needsUserPlayback = true
         case "time":
-            guard let value else { return }
+            guard let value, value.isFinite else { return }
+            let excerptTime = value - sourceStart
+            if let pendingSeek {
+                guard abs(excerptTime - pendingSeek.time) < 0.8 || Date.now >= pendingSeek.until else { return }
+                self.pendingSeek = nil
+            } else if !isPlaying {
+                // A paused native seek moves the clock discontinuously. Small late
+                // samples from the prior playing state must not move the cursor.
+                guard !wantsPlay, abs(excerptTime - clock) >= 0.5 else { return }
+                seekRevision &+= 1
+            } else if lastReportedTime >= 0 && (value < lastReportedTime - 0.2 || value > lastReportedTime + 2) {
+                seekRevision &+= 1
+            }
             // The initial seek and buffering updates can change currentTime while the
             // picture is frozen. Only continuous forward movement confirms playback.
             let advanced = wantsPlay && lastReportedTime >= 0 &&
@@ -543,7 +545,6 @@ final class YouTubeClipPlayer: NSObject, ClipPlayer, WKScriptMessageHandler {
                     PlaybackHealth.noteSuccessfulPlayback()
                 }
             }
-            let excerptTime = value - sourceStart
             let clock = PlaybackUI.note(
                 time: excerptTime,
                 duration: duration,
@@ -553,24 +554,31 @@ final class YouTubeClipPlayer: NSObject, ClipPlayer, WKScriptMessageHandler {
                 token: &spokenToken
             )
             self.clock = clock
-            if let loopRange, clock >= loopRange.upperBound {
+            if isPlaying, let loopRange, clock >= loopRange.upperBound {
                 seek(to: loopRange.lowerBound)
-            } else if clock >= duration - 0.1, !didFinish, loopRange == nil {
+            } else if isPlaying, clock >= duration - 0.1, !didFinish, loopRange == nil {
                 finish()
             }
         case "state":
             // 0 ended, 1 playing, 2 paused, 3 buffering.
             if value == 0, !didFinish { finish() }
             if value == 1 {
-                // A late "playing" event can arrive after the learner tapped pause. Honor
-                // intent instead of resurrecting playback and making the next tap pause again.
-                isPlaying = wantsPlay
-                if wantsPlay {
-                    if !isMuted { runCommand("unMute") }
-                } else {
+                if !wantsPlay && ((!hasRenderedVideo && !needsUserPlayback) || Date.now < pauseAcknowledgementUntil) {
                     runCommand("pauseVideo")
+                    return
                 }
-            } else if value == 2 || value == 3 {
+                wantsPlay = true
+                needsUserPlayback = false
+                isPlaying = true
+                didFinish = false
+                lastProgressAt = .now
+                if poller == nil { startPolling() }
+                if !isMuted { runCommand("unMute") }
+            } else if value == 2 {
+                pauseAcknowledgementUntil = .distantPast
+                if hasRenderedVideo { wantsPlay = false }
+                isPlaying = false
+            } else if value == 3 {
                 isPlaying = false
             }
         case "error":
@@ -580,32 +588,21 @@ final class YouTubeClipPlayer: NSObject, ClipPlayer, WKScriptMessageHandler {
             // again and let the ladder advance (it used to stall on a stale isReady).
             isReady = false
             hasRenderedVideo = false
+            needsUserPlayback = false
             let failedAttempt = loadAttempt
-            if code == 101 || code == 150 {
+            if wantsPlay && (code == 101 || code == 150) {
                 YouTubeSession.shared.noteRefusal(videoId: clip.videoId)
             }
-            if code == 100 {
-                // Removed video: definitive regardless of the embedder, no retry.
+            if PlaybackHealth.definitiveCodes.contains(code) || !wantsPlay {
+                // A refusal should advance or open the circuit, not reload the same video in a burst.
                 fail(code: code)
             } else if YouTubeSession.shared.isLimited {
                 // YouTube is refusing this network. Walking the ladder would only fire more
                 // embeds at it and prolong the block; fail quietly and probe slowly instead.
                 ladderTask?.cancel()
                 fail(code: code)
-            } else if sessionGeneration != YouTubeSession.shared.generation
-                        || (loadAttempt == 0 && YouTubeSession.shared.resetIfFlagged()) {
-                // 150/101 storms are YouTube flagging the visitor session, not the videos
-                // (2026-10-30). Retry this clip at once as a brand-new visitor.
-                ladderTask?.cancel()
-                ladderTask = Task { [weak self] in
-                    try? await Task.sleep(for: .milliseconds(250))
-                    guard let self, !Task.isCancelled else { return }
-                    self.reloadFromStart()
-                }
             } else if loadAttempt + 1 < Self.embedLadder.count {
-                // 101/150 can be embedder-identity or WebKit quirks, not the video: try the
-                // next loading strategy before blaming the clip. Pacing matters — reloading
-                // embeds in a burst looks abusive to YouTube and deepens any block.
+                // An integration or identity error may respond to the next supported load strategy.
                 ladderTask?.cancel()
                 ladderTask = Task { [weak self] in
                     try? await Task.sleep(for: .seconds(2))
@@ -615,11 +612,7 @@ final class YouTubeClipPlayer: NSObject, ClipPlayer, WKScriptMessageHandler {
                     self.isReady = false
                     self.didFinish = false
                     self.loadWatchdog?.cancel()
-                    if self.sessionGeneration != YouTubeSession.shared.generation {
-                        self.reloadFromStart()
-                    } else {
-                        self.loadEmbed(in: self.webView)
-                    }
+                    self.loadEmbed(in: self.webView)
                 }
             } else {
                 fail(code: code)

@@ -1,6 +1,7 @@
 """Read only a public source window over HTTP Range; no full long-video download."""
 import io
 import math
+import urllib.error
 import urllib.request
 
 
@@ -68,11 +69,31 @@ def select_audio_format(info):
     return chosen
 
 def extract_source_window(info, start, duration):
-    import av
-    import numpy as np
     chosen = select_audio_format(info)
     if not math.isfinite(start) or not math.isfinite(duration) or start < 0 or not 0 < duration <= 300:
         raise ValueError("Invalid source window")
+    try:
+        return _extract_source_format(chosen, start, duration)
+    except urllib.error.HTTPError as error:
+        if error.code != 403:
+            raise
+        # Some public multi-audio uploads reject their AAC endpoint while the
+        # same Japanese track remains available in the ordinary Opus format.
+        # One same-language format fallback; retain bounded reads and PCM checks.
+        language = lambda f: str(f.get("language") or "").lower().replace("_", "-").split("-", 1)[0]
+        alternative = next((f for f in info["formats"] if f.get("format_id") == "251"
+            and f.get("format_id") != chosen.get("format_id")
+            and language(f) == language(chosen) and f.get("vcodec") == "none"
+            and f.get("acodec") not in (None, "none") and f.get("protocol") == "https"
+            and f.get("filesize")), None)
+        if alternative is None:
+            raise
+        return _extract_source_format(alternative, start, duration)
+
+
+def _extract_source_format(chosen, start, duration):
+    import av
+    import numpy as np
     reader = RangeReader(chosen["url"], chosen["filesize"], chosen.get("http_headers"))
     length, origin = round(duration * 16000), round(start * 16000)
     audio, covered = np.zeros(length, dtype=np.float32), np.zeros(length, dtype=bool)

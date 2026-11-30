@@ -1,5 +1,37 @@
 import Foundation
+import Observation
 import SwiftData
+
+nonisolated enum VocabularyEncounter: Equatable, Sendable {
+    case unencountered, encountered, learning, mastered
+
+    var hasEncountered: Bool { self != .unencountered }
+
+    var title: String {
+        switch self {
+        case .unencountered: "Unencountered"
+        case .encountered: "Encountered"
+        case .learning: "Learning"
+        case .mastered: "Mastered"
+        }
+    }
+}
+
+/// The render state for one dictionary identity, shared by its visible occurrences.
+@Observable
+final class VocabularyMark {
+    var reviewState: SRSState?
+    var hasEncountered = false
+
+    var encounter: VocabularyEncounter {
+        switch reviewState {
+        case .known: .mastered
+        case .learning, .familiar, .easy: .learning
+        case .new: .encountered
+        case nil: hasEncountered ? .encountered : .unencountered
+        }
+    }
+}
 
 nonisolated enum SRSState: String, Codable, Sendable, CaseIterable {
     /// Yomi-style ladder: New → Learning → Familiar → Easy → Known.
@@ -44,6 +76,8 @@ final class SavedWord {
     var jaDefinitions: [String] = []
     var occurrenceCount: Int = 0
     var contextSentence: String = ""
+    var contextTranslation: String?
+    var contextWordOffset: Double?
     /// How the word works in the sentence it was found in. Empty until a tap explains it.
     var contextNote: String = ""
     var personalNote: String = ""

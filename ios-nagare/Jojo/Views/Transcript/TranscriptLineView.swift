@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// One Japanese line in a wrapping flow of three-tier words, with its English translation beneath.
 struct TranscriptLineView: View {
@@ -15,23 +16,31 @@ struct TranscriptLineView: View {
     var forceDenseAids: Bool = false
     /// Keep the feed's compact styling but use the learner's subtitle and reading settings.
     var respectsProfileDisplay: Bool = false
-    /// Kiku raised card behind the current karaoke line.
-    var raisedCard: Bool = false
     /// Time range and a speaker, the way the feed lines are labeled.
     var showsLineTools: Bool = false
     /// The playhead is inside this line (live transcript only).
     var isSpokenLine: Bool = false
     var onReport: (() -> Void)?
     var sentenceMenuPlayer: (any ClipPlayer)? = nil
-    var karaokeTime: Double? = nil
+    var onStudySentence: ((Int) -> Void)?
     var lightPaper: Bool = false
 
     @Environment(AppModel.self) private var app
     @Environment(WordLookupController.self) private var lookup
     @Environment(\.karaokeOnPicture) private var onPicture
-    @Environment(\.amberImmersionKaraoke) private var amberImmersionKaraoke
+    @Environment(\.portraitKaraokeSize) private var portraitKaraokeSize
+    @Environment(\.karaokeSentenceWidth) private var karaokeSentenceWidth
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var translationRevealed = false
+    @ScaledMetric(relativeTo: .subheadline) private var studyTranslationSize = 15.0
+    @ScaledMetric(relativeTo: .footnote) private var smallTranslationSize = 11.0
+    private static let smallSizeCache: NSCache<NSString, NSNumber> = {
+        let cache = NSCache<NSString, NSNumber>()
+        cache.countLimit = 240
+        return cache
+    }()
 
     private var display: SubtitleDisplaySettings {
         if forceDenseAids && !respectsProfileDisplay { return LearningMode.beginner.display }
@@ -39,32 +48,36 @@ struct TranscriptLineView: View {
     }
 
     private func sentenceMenu(line: Line, player: any ClipPlayer) -> some View {
-        let start = max(0, line.start)
-        let end = min(player.duration, line.end)
-        let range = start.isFinite && end.isFinite && end > start ? start...end : nil
+        let range = player.sentenceRange(at: lineIndex)
         let isLooping = range != nil && player.loopRange == range
 
         return Menu {
+            if let onStudySentence {
+                Button("Study sentence", systemImage: "text.book.closed") { onStudySentence(lineIndex) }
+            }
             if line.tokens.contains(where: \.tappable) {
                 Button("Save words from this sentence", systemImage: "rectangle.stack.badge.plus") {
                     if app.saveLine(clip: clip, lineIndex: lineIndex) > 0 { Haptics.success() }
                 }
             }
             Section("Karaoke display") {
-                Toggle("Furigana", isOn: Binding(
-                    get: { app.profile.furiganaMode != .off },
-                    set: { app.setFuriganaMode($0 ? .on : .off) }
-                ))
-                Toggle("Romaji", isOn: Binding(
-                    get: { app.profile.showRomaji },
-                    set: { app.setShowRomaji($0) }
-                ))
-                Toggle("English translation", isOn: Binding(
-                    get: { app.profile.subtitleDisplay.english != .hidden },
-                    set: { app.setEnglishVisibility($0 ? .shown : .hidden) }
-                ))
+                Toggle("Furigana", isOn: readingAid(app.profile.furiganaMode != .off) {
+                    app.setFuriganaMode($0 ? .on : .off)
+                })
+                Toggle("Romaji", isOn: readingAid(app.profile.showRomaji) {
+                    app.setShowRomaji($0)
+                })
+                Toggle("English translation", isOn: readingAid(app.profile.subtitleDisplay.english != .hidden) {
+                    app.setEnglishVisibility($0 ? .shown : .hidden)
+                })
             }
             if let range {
+                Button("Replay sentence", systemImage: "backward.end") {
+                    Haptics.selection()
+                    if !isLooping { player.setLoop(nil) }
+                    player.seek(to: range.lowerBound)
+                    player.play()
+                }
                 Button(isLooping ? "Stop looping sentence" : "Loop sentence", systemImage: "repeat") {
                     Haptics.selection()
                     if player.loopRange == range {
@@ -78,9 +91,9 @@ struct TranscriptLineView: View {
         } label: {
             Image(systemName: "ellipsis")
                 .rotationEffect(.degrees(90))
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(onPicture ? Color.white : Color.primary)
-                .frame(width: 44, height: 44)
+                .font(.system(size: onPicture ? 16 : 19, weight: .semibold))
+                .foregroundStyle(onPicture ? Color.white : Color.immersionSentenceMenu)
+                .frame(width: sentenceMenuWidth, height: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -88,23 +101,34 @@ struct TranscriptLineView: View {
         .accessibilityHint(line.text)
     }
 
+    private var sentenceMenuWidth: CGFloat { respectsProfileDisplay && !onPicture ? 34 : 44 }
+
+    private func readingAid(_ enabled: @autoclosure @escaping () -> Bool,
+                            set: @escaping (Bool) -> Void) -> Binding<Bool> {
+        Binding(get: enabled, set: { value in
+            withAnimation(reduceMotion ? nil : Motion.karaokeAids) { set(value) }
+        })
+    }
+
     var body: some View {
         if let line = clip.lines[safe: lineIndex] {
-            let wordTiming = amberImmersionKaraoke && karaokeTime != nil && line.hasWordTiming
+            let groups = wrappedTokenGroups(for: line)
             HStack(alignment: .top, spacing: 2) {
-            VStack(alignment: .leading, spacing: forceDenseAids ? Spacing.s : Spacing.m) {
+            VStack(alignment: .leading, spacing: respectsProfileDisplay && !onPicture ? 9 : (forceDenseAids ? Spacing.s : Spacing.m)) {
                 if display.japanese {
                     // Words wrap naturally. A long sentence may occupy several visual rows;
                     // its translation stays after the completed Japanese sentence.
-                    FlowLayout(spacing: forceDenseAids ? 6 : 4, lineSpacing: forceDenseAids ? 14 : 12) {
-                        ForEach(Array(wrappedTokenGroups(for: line).enumerated()), id: \.offset) { _, indices in
-                            HStack(alignment: .bottom, spacing: 0) {
+                    FlowLayout(spacing: wordSpacing,
+                               lineSpacing: wrappedRowSpacing) {
+                        ForEach(Array(groups.enumerated()), id: \.offset) { _, indices in
+                            HStack(alignment: .karaokeBaseline, spacing: 0) {
                                 ForEach(indices, id: \.self) { index in
-                                    karaokeTokenCell(line.tokens[index], index: index, wordTiming: wordTiming)
+                                    karaokeTokenCell(line.tokens[index], index: index)
                                 }
                             }
                         }
                     }
+                    .environment(\.smallKaraokePointSize, smallPointSize(for: line, groups: groups))
                 }
                 if showsTranslation && !line.translation.isEmpty && display.english != .hidden {
                     if display.english == .shown || translationRevealed {
@@ -169,55 +193,48 @@ struct TranscriptLineView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            if let player = sentenceMenuPlayer,
-               line.tokens.contains(where: { !$0.isPunctuation && !$0.surface.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
-                sentenceMenu(line: line, player: player)
+            if line.tokens.contains(where: \.isDictionaryWord) {
+                if let player = sentenceMenuPlayer {
+                    sentenceMenu(line: line, player: player)
+                        .opacity(!respectsProfileDisplay || isActive ? 1 : 0)
+                        .allowsHitTesting(!respectsProfileDisplay || isActive)
+                        .accessibilityHidden(respectsProfileDisplay && !isActive)
+                } else if respectsProfileDisplay {
+                    Color.clear.frame(width: sentenceMenuWidth, height: 44)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
             }
             }
-            .padding(raisedCard ? Spacing.m : 0)
-            .padding(.leading, showsLineTools || !line.hasWordTiming ? 10 : 0)
+            .padding(.leading, leadingInset(for: line))
             .overlay(alignment: .leading) {
                 // Sentence-timed lines: the whole line is the karaoke cursor.
                 if sentenceSynced(line) {
-                    Capsule()
-                        .fill(LearningInk.spoken)
-                        .frame(width: 3)
-                        .padding(.vertical, raisedCard ? Spacing.m : 2)
-                        .transition(.opacity)
+                    if respectsProfileDisplay && !onPicture {
+                        Capsule()
+                            .fill(VocabularyInk.spoken(onLightPaper: lightPaper))
+                            .frame(width: 2, height: 13)
+                            .frame(maxHeight: .infinity, alignment: .topLeading)
+                            .offset(x: -7, y: 6)
+                            .accessibilityHidden(true)
+                    } else {
+                        Capsule()
+                            .fill(LearningInk.spoken)
+                            .frame(width: 3)
+                            .padding(.vertical, 2)
+                            .transition(.opacity)
+                    }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .overlay {
-                if sentenceSynced(line) {
+                if (!respectsProfileDisplay || onPicture) && sentenceSynced(line) {
                     sentenceCursor
                         .allowsHitTesting(false)
                 }
             }
-            .background {
-                if raisedCard {
-                    // Quiet plate — words and the green cursor carry the hierarchy, not the chrome.
-                    // Light themes get a white plate so their dark ink (translation, times) stays readable.
-                    let lightPlate = JojoPalette.scheme == .light
-                    RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
-                        .fill(lightPlate ? Color.white : Color.black.opacity(0.88))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
-                                .strokeBorder(lightPlate ? Color.black.opacity(0.08) : Color.white.opacity(0.1), lineWidth: 1)
-                        )
-                        .shadow(color: .black.opacity(lightPlate ? 0.06 : 0), radius: 10, y: 3)
-                }
-            }
-            .opacity(isActive ? 1 : (onPicture ? 0.42 : 0.72))
+            .opacity(respectsProfileDisplay || isActive ? 1 : (onPicture ? 0.42 : 0.72))
             .animation(respectsProfileDisplay ? nil : .easeOut(duration: 0.2), value: isActive)
-            .background {
-                GeometryReader { geometry in
-                    Color.clear.preference(
-                        key: KaraokeLineHeightPreference.self,
-                        value: [lineIndex: geometry.size.height]
-                    )
-                }
-            }
-            .onChange(of: isActive) { _, _ in translationRevealed = false }
             .onChange(of: display.english) { _, _ in translationRevealed = false }
             .onChange(of: line) { _, _ in translationRevealed = false }
             .onChange(of: "\(clip.id):\(lineIndex)") { _, _ in translationRevealed = false }
@@ -226,9 +243,10 @@ struct TranscriptLineView: View {
 
     @ViewBuilder
     private var sentenceCursor: some View {
-        let outline = RoundedRectangle(cornerRadius: raisedCard ? Radius.card : 10, style: .continuous)
+        let outline = RoundedRectangle(cornerRadius: 10, style: .continuous)
             .strokeBorder(LearningInk.spoken, lineWidth: 1.8)
-        outline.modifier(KaraokeCursorPulse(glowEnabled: app.profile.glow != .off))
+        if respectsProfileDisplay { outline }
+        else { outline.modifier(KaraokeCursorPulse(glowEnabled: app.profile.glow != .off)) }
     }
 
     private func sentenceSynced(_ line: Line) -> Bool {
@@ -237,15 +255,85 @@ struct TranscriptLineView: View {
 
     private func translationText(_ translation: String) -> some View {
         Text(translation)
-            .font(forceDenseAids || raisedCard ? Font.footnote : Font.subheadline)
+            .font(forceDenseAids ? .footnote : .subheadline)
+            .font(respectsProfileDisplay ? .system(size: portraitKaraokeSize == .small ? smallTranslationSize : studyTranslationSize) : nil)
             .fontWeight(.regular)
-            .foregroundStyle((lightPaper ? Color(hex: "#454545") : LearningInk.english(onPicture: onPicture)).opacity(onPicture ? 0.92 : 1))
+            .foregroundStyle(respectsProfileDisplay
+                ? (onPicture ? .white : Color.immersionTranslation)
+                : (lightPaper ? Color(hex: "#454545") : LearningInk.english(onPicture: onPicture)))
             .multilineTextAlignment(.leading)
+            .lineSpacing(respectsProfileDisplay && portraitKaraokeSize != .small ? 3 : 0)
             .shadow(color: onPicture ? .black.opacity(0.5) : .clear, radius: 2, y: 1)
             .textGlow(
                 onPicture ? Color.white : LearningInk.glow,
-                level: app.profile.fullTextGlow ? app.profile.glow : .off
+                level: (!respectsProfileDisplay || onPicture) && app.profile.fullTextGlow ? app.profile.glow : .off
             )
+    }
+
+    private var wordSpacing: CGFloat {
+        if portraitKaraokeSize == .small { return 5 }
+        return respectsProfileDisplay ? (onPicture ? 5 : 8) : 4
+    }
+
+    private var wrappedRowSpacing: CGFloat {
+        portraitKaraokeSize == .small ? 6 : (respectsProfileDisplay ? 10 : 12)
+    }
+
+    private func leadingInset(for line: Line) -> CGFloat {
+        showsLineTools || ((!respectsProfileDisplay || onPicture) && !line.hasWordTiming) ? 10 : 0
+    }
+
+    private func smallPointSize(for line: Line, groups: [[Int]]) -> CGFloat? {
+        guard portraitKaraokeSize == .small, !dynamicTypeSize.isAccessibilitySize,
+              karaokeSentenceWidth > 0 else { return nil }
+        let menuWidth = line.tokens.contains(where: \.isDictionaryWord) ? sentenceMenuWidth + 2 : 0
+        let width = karaokeSentenceWidth - menuWidth - leadingInset(for: line)
+        guard width > 0 else { return nil }
+        let display = display
+        let key = "\(line.hashValue):\(Int(width)):\(display.furiganaMode):\(display.romaji):\(dynamicTypeSize)" as NSString
+        if let cached = Self.smallSizeCache.object(forKey: key) { return CGFloat(cached.doubleValue) }
+        let size = measureSmallPointSize(for: line, groups: groups, width: width, display: display)
+        Self.smallSizeCache.setObject(NSNumber(value: Double(size)), forKey: key)
+        return size
+    }
+
+    private func measureSmallPointSize(for line: Line, groups: [[Int]], width: CGFloat,
+                                       display: SubtitleDisplaySettings) -> CGFloat {
+        let semibold = JojoFont.karaokeSemibold
+        let regular = FontRegistry.fontName(bold: false)
+        let readingSize = KaraokeSizePreset.smallFuriganaSize
+        let reading = UIFont(name: regular, size: readingSize) ?? .systemFont(ofSize: readingSize)
+        let roman = UIFont.systemFont(ofSize: KaraokeSizePreset.smallRomajiSize)
+        let ruby = line.tokens.map(\.rubySegments)
+        for size in [KaraokeSizePreset.small.surfaceSize, 15, 14, 13] {
+            let font = UIFont(name: semibold, size: size) ?? .systemFont(ofSize: size, weight: .semibold)
+            var rows = 1
+            var occupied: CGFloat = 0
+            for indices in groups {
+                let groupWidth = indices.reduce(CGFloat(0)) { partial, index in
+                    let token = line.tokens[index]
+                    let surface = ruby[index].reduce(CGFloat(0)) { sum, segment in
+                        let glyphs = segment.text.size(withAttributes: [.font: font]).width
+                        let guide = display.furiganaMode == .off ? 0
+                            : (segment.reading ?? "").size(withAttributes: [.font: reading]).width
+                        return sum + max(glyphs, guide)
+                    }
+                    let romaji = display.romaji ? token.romaji.size(withAttributes: [.font: roman]).width : 0
+                    let cellWidth = token.isDictionaryWord ? max(28, max(surface + 4, romaji))
+                        : max(4, max(surface, romaji))
+                    return partial + ceil(cellWidth)
+                }
+                if occupied > 0 && occupied + wordSpacing + groupWidth > width {
+                    rows += 1
+                    occupied = groupWidth
+                } else {
+                    occupied += (occupied > 0 ? wordSpacing : 0) + groupWidth
+                }
+                if rows > 3 { break }
+            }
+            if rows <= 3 { return size }
+        }
+        return 13
     }
 
     /// Keep Japanese closing punctuation attached to the word before it when the sentence wraps.
@@ -261,35 +349,26 @@ struct TranscriptLineView: View {
         return groups
     }
 
-    private func state(for index: Int) -> TokenVisualState {
-        if lookup.isSelected(clipId: clip.id, lineIndex: lineIndex, tokenIndex: index) { return .selected }
-        if spokenTokenIndex == index { return .spoken }
-        return .normal
-    }
-
-    private func karaokeTokenCell(_ token: Token, index: Int, wordTiming: Bool) -> some View {
+    private func karaokeTokenCell(_ token: Token, index: Int) -> some View {
         KaraokeTokenCell(
             token: token,
-            state: state(for: index),
-            isLookedUp: app.isLookedUp(token),
-            familiarity: app.wordState(for: token),
+            isSelected: lookup.isSelected(clipId: clip.id, lineIndex: lineIndex, tokenIndex: index),
+            isSpoken: spokenTokenIndex == index,
             highlight: highlightSurface.map { matches(token, $0) } ?? false,
             pulse: isPulsing && pulseTokenIndex == index,
             tooltip: pulseTokenIndex == index ? tooltip : nil,
-            showFurigana: display.furiganaMode.shows(for: app.wordState(for: token)),
+            furiganaMode: display.furiganaMode,
             showRomaji: display.romaji,
-            tapEnabled: display.tapWords,
-            forceWordTaps: display.tapWords,
             minimalStyling: display.minimalJapanese,
             stablePlaybackHighlight: respectsProfileDisplay,
             lightPaper: lightPaper,
-            playbackCompleted: wordTiming && token.end <= (karaokeTime ?? 0),
+            reservesFuriganaSpace: display.furiganaMode != .off,
             gloss: showsInlineGloss ? inlineGloss(for: token, index: index) : nil,
             anchor: KaraokeWordAnchor(clipID: clip.id, lineIndex: lineIndex, tokenIndex: index),
             tracksWordFrame: respectsProfileDisplay && spokenTokenIndex == index,
             anchorClipID: clip.id,
             onTap: {
-                withAnimation(Motion.popupSpring) {
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.24)) {
                     lookup.select(token: token, tokenIndex: index, lineIndex: lineIndex, clip: clip, app: app)
                 }
             }
@@ -311,7 +390,6 @@ struct TranscriptLineView: View {
     private func inlineGloss(for token: Token, index: Int) -> String? {
         guard token.tappable else { return nil }
         let active = spokenTokenIndex == index
-            || lookup.isSelected(clipId: clip.id, lineIndex: lineIndex, tokenIndex: index)
         guard active else { return nil }
         if let grammar = GrammarFormNotes.note(for: token) {
             return grammar.meaning
@@ -325,21 +403,18 @@ struct TranscriptLineView: View {
 /// body inside the compiler's type-checking budget.
 private struct KaraokeTokenCell: View {
     let token: Token
-    let state: TokenVisualState
-    let isLookedUp: Bool
-    let familiarity: SRSState?
+    let isSelected: Bool
+    let isSpoken: Bool
     let highlight: Bool
     let pulse: Bool
     let tooltip: String?
-    let showFurigana: Bool
+    let furiganaMode: FuriganaMode
     let showRomaji: Bool
-    let tapEnabled: Bool
-    let forceWordTaps: Bool
     let minimalStyling: Bool
     let stablePlaybackHighlight: Bool
     let lightPaper: Bool
-    let playbackCompleted: Bool
-    /// Beginner-only gloss under the spoken or selected word; nil reserves no space.
+    let reservesFuriganaSpace: Bool
+    /// Beginner-only gloss under the spoken word; nil reserves no space.
     let gloss: String?
     let anchor: KaraokeWordAnchor
     let tracksWordFrame: Bool
@@ -350,22 +425,21 @@ private struct KaraokeTokenCell: View {
     @Environment(\.karaokeOnPicture) private var onPicture
 
     var body: some View {
+        let mark = app.vocabularyMark(for: token)
         VStack(spacing: 1) {
             TokenView(
                 token: token,
-                state: state,
-                isLookedUp: isLookedUp,
-                familiarity: familiarity,
+                isSelected: isSelected,
+                isSpoken: isSpoken,
+                encounter: mark.encounter,
                 highlight: highlight,
                 pulse: pulse,
                 tooltip: tooltip,
-                showFurigana: showFurigana,
+                showFurigana: furiganaMode.shows(for: mark.reviewState),
                 showRomaji: showRomaji,
-                tapEnabled: tapEnabled,
-                forceWordTaps: forceWordTaps,
                 minimalStyling: minimalStyling,
                 stablePlaybackHighlight: stablePlaybackHighlight,
-                playbackCompleted: playbackCompleted,
+                reservesFuriganaSpace: reservesFuriganaSpace,
                 lightPaper: lightPaper,
                 onTap: onTap
             )

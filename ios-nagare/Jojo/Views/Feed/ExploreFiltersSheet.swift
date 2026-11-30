@@ -74,6 +74,7 @@ nonisolated enum WatchedFilter: String, CaseIterable, Identifiable, Sendable {
 /// Everything the Explore grid can be narrowed by.
 nonisolated struct ExploreFilters: Equatable, Sendable {
     var difficulty: Difficulty?
+    var jlpt: JLPTStep?
     var grammar: ExploreGrammar?
     var topic: ClipCategory?
     var source: SourceType?
@@ -84,7 +85,7 @@ nonisolated struct ExploreFilters: Equatable, Sendable {
     }
 
     var activeCount: Int {
-        [difficulty != nil, grammar != nil, topic != nil, source != nil, watched != .any].filter { $0 }.count
+        [difficulty != nil, jlpt != nil, grammar != nil, topic != nil, source != nil, watched != .any].filter { $0 }.count
     }
 
     func matches<FinishedIDs: Collection>(
@@ -92,6 +93,7 @@ nonisolated struct ExploreFilters: Equatable, Sendable {
         finishedClipIds: FinishedIDs
     ) -> Bool where FinishedIDs.Element == String {
         guard difficulty == nil || clip.difficultyKind == difficulty,
+              jlpt == nil || clip.dominantJLPT == jlpt?.rawValue,
               topic == nil || clip.categoryKind == topic,
               source == nil || clip.categoryKind.sourceType == source else { return false }
         switch watched {
@@ -127,6 +129,9 @@ struct ExploreFiltersSheet: View {
                         section("Level", symbol: "speedometer", caption: "Match the clip to your current comfort zone") {
                             chips(Difficulty.allCases, selected: draft.difficulty, title: \.rawValue) { draft.difficulty = $0 }
                         }
+                    }
+                    section("JLPT vocabulary", symbol: "character.book.closed", caption: "Filter by the most common JLPT tag in each transcript") {
+                        chips(JLPTStep.allCases, selected: draft.jlpt, title: \.rawValue) { draft.jlpt = $0 }
                     }
                     section("Language patterns", symbol: "character.book.closed.fill", caption: "Hear a grammar shape in a real sentence") {
                         grammarOptions

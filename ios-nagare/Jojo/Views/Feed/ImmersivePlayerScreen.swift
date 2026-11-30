@@ -1,16 +1,14 @@
 import SwiftUI
 
-/// Explore single-clip player (ULTIMATE APP layout): back + Explore title, video with
-/// boxed max/min, karaoke underneath. Matches ClipQueueScreen chrome.
+/// Single-clip Explore player with the shared playback and karaoke chrome.
 struct ImmersivePlayerScreen: View {
     let clip: Clip
     var startLine: Int?
     var loopLine: Bool = false
-    /// Shown in the top bar — Explore by default.
-    var chromeTitle: String = "Explore"
 
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var coordinator = PlaybackCoordinator()
     @State private var lookup = WordLookupController()
     @State private var infoClip: Clip?
@@ -19,8 +17,7 @@ struct ImmersivePlayerScreen: View {
     @State private var theaterOptionsPresented = false
 
     var body: some View {
-        VStack(spacing: 0) {
-            if !videoExpanded { topBar }
+        ZStack(alignment: .top) {
             ClipStageView(
                 clip: clip,
                 videoAspect: 16 / 9,
@@ -28,18 +25,27 @@ struct ImmersivePlayerScreen: View {
                 showsRail: false,
                 immersiveFeed: true,
                 videoExpanded: videoExpanded,
-                showsTheaterControls: showsTheaterControls,
                 onTheaterPresentationChange: { theaterOptionsPresented = $0 },
                 onToggleVideoSize: {
                     Haptics.selection()
-                    withAnimation(.easeInOut(duration: 0.25)) { videoExpanded.toggle() }
+                    withAnimation(reduceMotion ? nil : Motion.immersionResize) { videoExpanded.toggle() }
                 },
                 onActivate: { coordinator.activate(clip, startLine: startLine, loopLine: loopLine) },
-                onInfo: { infoClip = clip }
+                onInfo: { infoClip = clip },
+                topInset: videoExpanded || clip.isPortraitVideo ? 0 : 56
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if !videoExpanded {
+                ExplorePlayerNavigation(onPortrait: clip.isPortraitVideo) {
+                    coordinator.stop()
+                    dismiss()
+                } onReport: {
+                    infoClip = clip
+                }
+            }
         }
-        .background(Color.watchBackground.ignoresSafeArea())
+        .background((videoExpanded && clip.isPortraitVideo ? Color.watchBackground : Color.immersionSurface)
+            .ignoresSafeArea())
         .environment(coordinator)
         .environment(lookup)
         .modifier(TheaterChromeModifier(
@@ -48,8 +54,6 @@ struct ImmersivePlayerScreen: View {
             playing: coordinator.player?.isPlaying == true,
             blocked: lookup.isPresented || theaterOptionsPresented || infoClip != nil
         ))
-        .environment(\.colorScheme, .dark)
-        .preferredColorScheme(.dark)
         .onAppear {
             coordinator.onWatchTick = { [weak app] seconds in app?.addWatch(seconds: seconds, clipId: clip.id) }
             coordinator.onFinished = { [weak app] in
@@ -75,7 +79,7 @@ struct ImmersivePlayerScreen: View {
                     Spacer(minLength: 0)
                     Button {
                         Haptics.selection()
-                        withAnimation(.easeInOut(duration: 0.25)) { videoExpanded = false }
+                        withAnimation(reduceMotion ? nil : Motion.immersionResize) { videoExpanded = false }
                     } label: {
                         Label {
                             Text("Normal size")
@@ -94,36 +98,37 @@ struct ImmersivePlayerScreen: View {
         }
     }
 
-    private var topBar: some View {
-        HStack(spacing: Spacing.m) {
-            Button {
-                coordinator.stop()
-                dismiss()
-            } label: {
+}
+
+struct ExplorePlayerNavigation: View {
+    let onPortrait: Bool
+    let onBack: () -> Void
+    let onReport: () -> Void
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Button(action: onBack) {
                 Image(systemName: "chevron.left")
                     .font(.system(size: 17, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 40, height: 40)
+                    .foregroundStyle(onPortrait ? Color.videoControlAccent : Color.primary)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .accessibilityLabel("Back")
 
-            Text(chromeTitle)
-                .font(.headline.weight(.semibold))
-                .foregroundStyle(.white)
-
             Spacer(minLength: 0)
 
-            Button {
-                infoClip = clip
-            } label: {
+            Button(action: onReport) {
                 Image(systemName: "flag")
                     .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.7))
-                    .frame(width: 40, height: 40)
+                    .foregroundStyle(onPortrait ? Color.videoControlAccent : Color.secondary)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .accessibilityLabel("Report clip")
         }
-        .padding(.horizontal, Spacing.l)
-        .padding(.vertical, Spacing.s)
+        .buttonStyle(.plain)
+        .padding(.horizontal, onPortrait ? 0 : Spacing.m)
+        .padding(.top, 4)
     }
 }

@@ -5,15 +5,17 @@ struct ReviewSessionConfig: Identifiable {
     let id = UUID()
     let title: String
     let keys: [String]
+    var deckID: String? = nil
 }
 
-/// Flashcard session: tap-to-reveal front → definitions/context → Again / Good.
+/// Flashcard session with source context and the existing review scheduler.
 struct ReviewSessionView: View {
     let config: ReviewSessionConfig
 
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Query private var allWords: [SavedWord]
     @State private var queue: [String] = []
     @State private var total: Int = 0
@@ -25,6 +27,7 @@ struct ReviewSessionView: View {
     @State private var revealed: Bool = false
     @State private var flipAngle: Double = 0
     @State private var showGoodPulse: Bool = false
+    @State private var isRating = false
     @State private var flashcardStudySegmentStartedAt: Date?
 
     private var current: SavedWord? {
@@ -42,7 +45,7 @@ struct ReviewSessionView: View {
                 } else if let word = current {
                     Group {
                         if revealed {
-                            FittedFlashcard {
+                            ScrollView {
                                 flipCard(for: word)
                                     .padding(.horizontal, Spacing.l)
                                     .padding(.vertical, Spacing.s)
@@ -85,7 +88,7 @@ struct ReviewSessionView: View {
             }
         }
         .background { ReviewStageBackground() }
-        .animation(Motion.cardFlip, value: revealed)
+        .animation(reduceMotion ? nil : Motion.cardFlip, value: revealed)
         .onAppear {
             app.isReviewSessionActive = true
             resumeFlashcardStudyTimer()
@@ -139,24 +142,25 @@ struct ReviewSessionView: View {
 
     private var topBar: some View {
         VStack(spacing: 10) {
-            ZStack {
-                ReviewWordmark()
-                HStack {
-                    Button { dismiss() } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 18, weight: .bold))
-                            .foregroundStyle(FlashcardInk.ink)
-                            .frame(width: 44, height: 44)
-                    }
-                    .accessibilityLabel("Close review")
-                    Spacer()
+            HStack(spacing: 8) {
+                Button { dismiss() } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 18, weight: .bold))
+                        .foregroundStyle(FlashcardInk.ink)
+                        .frame(width: 44, height: 44)
                 }
+                .accessibilityLabel("Close review")
+                Text(config.title)
+                    .font(.headline)
+                    .foregroundStyle(FlashcardInk.ink)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
             }
             HStack(spacing: 10) {
                 GeometryReader { proxy in
                     ZStack(alignment: .leading) {
                         Capsule().fill(FlashcardInk.ink.opacity(0.14))
-                        Capsule().fill(Color.sakuraButton)
+                        Capsule().fill(Color.jojoOrange)
                             .frame(width: proxy.size.width * (total == 0 ? 0 : Double(completed) / Double(total)))
                             .animation(.spring(response: 0.5, dampingFraction: 0.8), value: completed)
                     }
@@ -189,7 +193,7 @@ struct ReviewSessionView: View {
         .onTapGesture {
             guard !revealed else { return }
             Haptics.light()
-            withAnimation(Motion.cardFlip) {
+            withAnimation(reduceMotion ? nil : Motion.cardFlip) {
                 flipAngle = 180
                 revealed = true
             }
@@ -206,7 +210,8 @@ struct ReviewSessionView: View {
             pos: word.pos,
             jlpt: word.jlpt,
             hint: "Tap to reveal",
-            sourceLabel: sourceLabel(for: word)
+            sourceLabel: sourceLabel(for: word),
+            encounter: app.vocabularyMark(for: word).encounter
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -236,6 +241,7 @@ struct ReviewSessionView: View {
                 }
             }
             .buttonStyle(PressableStyle())
+            .disabled(isRating)
         }
         .padding(.horizontal, Spacing.l)
         .padding(.top, Spacing.s)
@@ -243,15 +249,24 @@ struct ReviewSessionView: View {
     }
 
     private func answer(_ word: SavedWord, good: Bool) {
+        guard !isRating, queue.first == word.key else { return }
+        isRating = true
         good ? Haptics.success() : Haptics.soft()
-        app.answer(word, good: good)
+        guard app.answer(word, good: good, deckID: config.deckID) else {
+            total = completed
+            queue.removeAll()
+            isRating = false
+            isFinished = true
+            return
+        }
 
         if good {
             withAnimation(.spring(response: 0.34, dampingFraction: 0.58)) { showGoodPulse = true }
             Task {
                 try? await Task.sleep(for: .milliseconds(560))
                 withAnimation(.easeOut(duration: 0.2)) { showGoodPulse = false }
-                advance(good: true)
+                if queue.first == word.key { advance(good: true) }
+                else { isRating = false }
             }
         } else {
             advance(good: false)
@@ -266,10 +281,11 @@ struct ReviewSessionView: View {
             revealed = false
             flipAngle = 0
         }
-        withAnimation(.spring(response: 0.55, dampingFraction: 0.82)) {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.26)) {
             completed += 1
             if good { goodCount += 1 }
             queue.removeFirst()
+            isRating = false
             if queue.isEmpty {
                 isFinished = true
                 DailyPlanProgress.mark(.review)
@@ -336,17 +352,15 @@ struct KikuFlashcardBack: View {
                 romaji: app.profile.showRomaji ? word.romaji : "",
                 pos: word.pos,
                 jlpt: word.jlpt,
-                sourceLabel: clip.map { "from \($0.channelName)" }
+                sourceLabel: clip.map { "from \($0.channelName)" },
+                encounter: playsClip ? app.vocabularyMark(for: word).encounter : nil
             )
-            if !defs.isEmpty {
-                FlashcardSectionTitle(title: "Definition", systemImage: "book.closed.fill")
-                ForEach(Array(defs.enumerated()), id: \.offset) { index, def in
-                    FlashcardDefinitionRow(number: index + 1, tag: word.pos, text: def)
-                }
-            }
-            if !word.contextSentence.isEmpty {
-                FlashcardSectionTitle(title: "Context", systemImage: "text.bubble.fill")
-                contextCard(clip: clip, translation: line?.translation)
+            if playsClip {
+                contextSection(clip: clip, translation: word.contextTranslation ?? line?.translation)
+                definitionsSection(defs)
+            } else {
+                definitionsSection(defs)
+                contextSection(clip: clip, translation: line?.translation)
             }
             // The scene itself, bottom of the card like the Kiku reference: a real frame
             // from the video with a play ring, above the rating buttons.
@@ -355,6 +369,24 @@ struct KikuFlashcardBack: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
+    }
+
+    @ViewBuilder
+    private func contextSection(clip: Clip?, translation: String?) -> some View {
+        if !word.contextSentence.isEmpty {
+            FlashcardSectionTitle(title: playsClip ? "Sentence context" : "Context", systemImage: "text.bubble.fill")
+            contextCard(clip: clip, translation: translation)
+        }
+    }
+
+    @ViewBuilder
+    private func definitionsSection(_ definitions: [String]) -> some View {
+        if !definitions.isEmpty {
+            FlashcardSectionTitle(title: "Definition", systemImage: "book.closed.fill")
+            ForEach(Array(definitions.enumerated()), id: \.offset) { index, definition in
+                FlashcardDefinitionRow(number: index + 1, tag: word.pos, text: definition)
+            }
+        }
     }
 
     private var sentenceNote: String {
@@ -388,12 +420,16 @@ struct KikuFlashcardBack: View {
                     .accessibilityLabel("Play this line")
                 }
                 VStack(alignment: .leading, spacing: 6) {
-                    HighlightedSentence(
-                        sentence: word.contextSentence,
-                        target: word.contextSurface.isEmpty ? word.surface : word.contextSurface,
-                        size: 20,
-                        baseColor: FlashcardInk.ink
-                    )
+                    if playsClip, let line = clip?.lines[safe: word.contextLineIndex], line.text == word.contextSentence {
+                        VocabularySentenceText(tokens: line.tokens, size: 20, baseColor: FlashcardInk.ink)
+                    } else {
+                        HighlightedSentence(
+                            sentence: word.contextSentence,
+                            target: word.contextSurface.isEmpty ? word.surface : word.contextSurface,
+                            size: 20,
+                            baseColor: FlashcardInk.ink
+                        )
+                    }
                     if let translation, !translation.isEmpty {
                         Text(translation)
                             .font(.subheadline.weight(.medium))
@@ -410,15 +446,17 @@ struct KikuFlashcardBack: View {
         .background(FlashcardInk.row, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(Color.sakuraPink.opacity(0.45), lineWidth: 1)
+                .strokeBorder(playsClip ? Color.cardStroke : Color.sakuraPink.opacity(0.45), lineWidth: 1)
         )
         .overlay(alignment: .bottomTrailing) {
-            HStack(spacing: -4) {
-                Blossom(size: 22, color: Color.sakuraPinkLight)
-                Blossom(size: 14, color: Color.sakuraPink)
+            if !playsClip {
+                HStack(spacing: -4) {
+                    Blossom(size: 22, color: Color.sakuraPinkLight)
+                    Blossom(size: 14, color: Color.sakuraPink)
+                }
+                .padding(8)
+                .allowsHitTesting(false)
             }
-            .padding(8)
-            .allowsHitTesting(false)
         }
     }
 
@@ -503,6 +541,7 @@ struct FlashcardHero: View {
     var hint: String? = nil
     /// e.g. "from a food vlog" — always show the clip the word came from.
     var sourceLabel: String? = nil
+    var encounter: VocabularyEncounter?
 
     @Environment(AppModel.self) private var app
 
@@ -517,6 +556,7 @@ struct FlashcardHero: View {
                         .opacity(0.9)
                 }
                 Text(surface)
+                    .vocabularyUnderline(encounter, light: JojoPalette.scheme == .light)
                     .font(JojoFont.jp(56, bold: true, relativeTo: .largeTitle))
                     .foregroundStyle(FlashcardInk.ink)
                     .lineLimit(1)

@@ -15,6 +15,22 @@ struct WordDetailView: View {
 
     private var clip: Clip? { app.clip(id: word.contextClipId) }
 
+    private var conjugations: [ConjugationForms.Row] {
+        let entry = app.lexicon.entry(for: word.surface)
+        return ConjugationForms.rows(surface: word.surface, base: entry?.baseForm ?? word.surface,
+                                     conjugationClass: word.conjugationClass ?? entry?.conjugationClass,
+                                     pos: word.pos)
+    }
+
+    private var accents: [StudyReference.Accent] {
+        let patterns = StudyReference.accents(word: word.surface, readings: word.readings)
+        if !patterns.isEmpty { return patterns }
+        guard let token = clip?.lines[safe: word.contextLineIndex]?.tokens.first(where: {
+            $0.surface == word.surface && $0.pitchAccent != nil
+        }), let drop = token.pitchAccent, let reading = token.reading, !reading.isEmpty else { return [] }
+        return [StudyReference.Accent(reading: reading, drop: drop)]
+    }
+
     private var kanji: [String] {
         var seen: Set<String> = []
         return word.surface.map(String.init).filter {
@@ -43,8 +59,18 @@ struct WordDetailView: View {
                     jlpt: word.jlpt,
                     badge: word.occurrenceCount,
                     showFurigana: app.profile.showFurigana,
-                    showRomaji: app.profile.showRomaji
+                    showRomaji: app.profile.showRomaji,
+                    encounter: app.vocabularyMark(for: word).encounter
                 )
+                if !accents.isEmpty {
+                    SectionTitle("Pitch accent")
+                    VStack(alignment: .leading, spacing: 12) {
+                        ForEach(accents, id: \.self) { accent in WordPitchChart(accent: accent) }
+                    }
+                    .padding(Spacing.m)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .cardStyle()
+                }
                 if !kanji.isEmpty {
                     SectionTitle("Kanji in this word")
                     FlowLayout {
@@ -58,8 +84,16 @@ struct WordDetailView: View {
                                     .background(Color.fieldFill, in: RoundedRectangle(cornerRadius: 8))
                             }
                             .buttonStyle(.plain)
-                            .accessibilityHint("Shows dictionary examples")
+                            .accessibilityHint("Shows stroke order, readings, and words")
                         }
+                    }
+                }
+                if word.surface.unicodeScalars.contains(where: { JapaneseText.isKana($0) || JapaneseText.isKanji($0) }) {
+                    NavigationLink {
+                        WritingPracticeView(text: word.surface)
+                    } label: {
+                        Label("Practice writing this word", systemImage: "pencil.line")
+                            .frame(minHeight: 44)
                     }
                 }
                 SectionTitle("Definition")
@@ -67,6 +101,18 @@ struct WordDetailView: View {
                     ForEach(Array(word.displayDefinitions(mode: app.profile.dictionary).enumerated()), id: \.offset) { index, def in
                         DefinitionRow(number: index + 1, tag: word.conjugationClass ?? word.pos, text: def)
                     }
+                }
+                if !conjugations.isEmpty {
+                    SectionTitle("Conjugations")
+                    VStack(spacing: 0) {
+                        ForEach(conjugations) { row in
+                            LabeledContent(row.label) {
+                                Text(row.surface).font(JojoFont.jp(17))
+                            }
+                            .padding(Spacing.m)
+                        }
+                    }
+                    .cardStyle()
                 }
                 if !word.contextSentence.isEmpty {
                     SectionTitle("Context")
@@ -77,7 +123,12 @@ struct WordDetailView: View {
                                 .foregroundStyle(.primary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
-                        HighlightedSentence(sentence: word.contextSentence, target: word.contextSurface.isEmpty ? word.surface : word.contextSurface)
+                        if let clip, let line = clip.lines[safe: word.contextLineIndex], line.text == word.contextSentence {
+                            VocabularySentenceText(tokens: line.tokens)
+                        } else {
+                            HighlightedSentence(sentence: word.contextSentence,
+                                                target: word.contextSurface.isEmpty ? word.surface : word.contextSurface)
+                        }
                         if let clip, let line = clip.lines[safe: word.contextLineIndex] {
                             Text(line.translation)
                                 .font(.subheadline.weight(.semibold))
@@ -239,7 +290,7 @@ struct WordDetailView: View {
     private func exampleDetail(_ line: Line) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Spacing.l) {
-                HighlightedSentence(sentence: line.text, target: word.contextSurface.isEmpty ? word.surface : word.contextSurface)
+                VocabularySentenceText(tokens: line.tokens)
                     .font(JojoFont.jp(24, relativeTo: .title2))
                     .accessibilityAddTraits(.isHeader)
                 Text(line.translation)
@@ -261,7 +312,7 @@ struct WordDetailView: View {
     }
 }
 
-private struct KanjiExamplesSheet: View {
+struct KanjiExamplesSheet: View {
     let character: String
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
@@ -281,18 +332,39 @@ private struct KanjiExamplesSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                if examples.isEmpty {
-                    Text("No examples in the offline dictionary.")
-                        .foregroundStyle(.secondary)
-                }
-                ForEach(examples, id: \.surface) { entry in
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(entry.surface).font(JojoFont.jp(21, relativeTo: .title3))
-                        if !entry.readings.isEmpty {
-                            Text(entry.readings.joined(separator: " · ")).foregroundStyle(.secondary)
+                if let glyph = StudyReference.glyph(character) {
+                    if !glyph.strokes.isEmpty {
+                        Section("Stroke order") { StrokeOrderLesson(strokes: glyph.strokes) }
+                    }
+                    if !glyph.onReadings.isEmpty || !glyph.kunReadings.isEmpty {
+                        Section("Readings") {
+                            if !glyph.onReadings.isEmpty {
+                                LabeledContent("On’yomi", value: glyph.onReadings.joined(separator: " · "))
+                            }
+                            if !glyph.kunReadings.isEmpty {
+                                LabeledContent("Kun’yomi", value: glyph.kunReadings.joined(separator: " · "))
+                            }
                         }
-                        Text((entry.definitions.first ?? entry.jaDefinitions.first) ?? "")
-                            .font(.subheadline)
+                    }
+                }
+                NavigationLink {
+                    WritingPracticeView(text: character)
+                } label: {
+                    Label("Practice writing \(character)", systemImage: "pencil.line")
+                }
+                Section("Words using \(character)") {
+                    if examples.isEmpty {
+                        Text("No words in the offline dictionary.").foregroundStyle(.secondary)
+                    }
+                    ForEach(examples, id: \.surface) { entry in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(entry.surface).font(JojoFont.jp(21, relativeTo: .title3))
+                            if !entry.readings.isEmpty {
+                                Text(entry.readings.joined(separator: " · ")).foregroundStyle(.secondary)
+                            }
+                            Text((entry.definitions.first ?? entry.jaDefinitions.first) ?? "")
+                                .font(.subheadline)
+                        }
                     }
                 }
             }
@@ -304,6 +376,42 @@ private struct KanjiExamplesSheet: View {
                 }
             }
         }
+    }
+}
+
+private struct WordPitchChart: View {
+    let accent: StudyReference.Accent
+
+    var body: some View {
+        let morae = PitchAccent.morae(accent.reading)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 0) {
+                ForEach(Array(morae.enumerated()), id: \.offset) { _, mora in
+                    Text(mora).font(JojoFont.jp(16)).frame(width: 26)
+                }
+            }
+            .padding(.top, 21)
+            .background(alignment: .topLeading) {
+                Canvas { context, _ in
+                    var path = Path()
+                    for index in morae.indices {
+                        let high = accent.drop == 1 ? index == 0 : index > 0 && (accent.drop == 0 || index < accent.drop)
+                        let point = CGPoint(x: CGFloat(index) * 26 + 13, y: high ? 4 : 16)
+                        if index == 0 { path.move(to: point) }
+                        else { path.addLine(to: point) }
+                        context.fill(Path(ellipseIn: CGRect(x: point.x - 2.5, y: point.y - 2.5,
+                                                            width: 5, height: 5)), with: .color(.studyAccent))
+                    }
+                    context.stroke(path, with: .color(.studyAccent), lineWidth: 1.5)
+                }
+                .frame(height: 20)
+            }
+            Text(PitchAccent.label(accent.drop, moraCount: morae.count))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(accent.reading), \(PitchAccent.label(accent.drop, moraCount: morae.count))")
     }
 }
 
@@ -329,6 +437,9 @@ struct WordHeaderCard: View {
     var badge: Int?
     var showFurigana: Bool = true
     var showRomaji: Bool = true
+    var encounter: VocabularyEncounter?
+
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         VStack(spacing: Spacing.s) {
@@ -340,6 +451,7 @@ struct WordHeaderCard: View {
             }
             HStack(spacing: Spacing.s) {
                 Text(surface)
+                    .vocabularyUnderline(encounter, light: colorScheme == .light)
                     .font(JojoFont.jp(44, bold: true, relativeTo: .largeTitle))
                     .lineLimit(1)
                     .minimumScaleFactor(0.5)

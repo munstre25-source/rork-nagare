@@ -38,7 +38,6 @@ struct LearningSettingsCard: View {
     @Query(sort: \SavedWord.addedAt, order: .reverse) private var words: [SavedWord]
     @AppStorage(PlayerPrefs.focusModeKey) private var focusMode = false
     @AppStorage(PlayerPrefs.jlptLevelKey) private var storedLevel = ""
-    @AppStorage(PlayerPrefs.karaokeTextSizeKey) private var karaokeSize: Double = 1
     @AppStorage(PlayerPrefs.popupTextSizeKey) private var popupSize: Double = 1
     @AppStorage("jojo.reminderHour") private var reminderHour = 19
     @State private var pendingLevel: JLPTStep?
@@ -117,7 +116,9 @@ struct LearningSettingsCard: View {
                 .padding(.trailing, Spacing.l)
                 .padding(.bottom, 8)
             divider
-            sizeRow("textformat", "Subtitle size", $karaokeSize)
+            SubtitleSizePicker()
+                .padding(.horizontal, Spacing.l)
+                .padding(.vertical, 10)
             divider
             sizeRow("rectangle.on.rectangle", "Dictionary card size", $popupSize)
             divider
@@ -168,7 +169,7 @@ struct LearningSettingsCard: View {
             Button {
                 showKnownWordImport = true
             } label: {
-                rowLabel("square.and.arrow.down", "Import known words", value: nil)
+                rowLabel("square.and.arrow.down", "Import vocabulary", value: nil)
             }
             .buttonStyle(.plain)
             .sheet(isPresented: $showKnownWordImport) { KnownWordImportSheet() }
@@ -346,47 +347,98 @@ private struct KnownWordImportSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var text = ""
     @State private var result: String?
-
-    private var headwords: [String] {
-        var seen: Set<String> = []
-        return text.split(whereSeparator: \.isNewline).compactMap { line in
-            let headword = line.prefix(while: { $0 != "\t" })
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .precomposedStringWithCompatibilityMapping
-            return headword.isEmpty || !seen.insert(headword).inserted ? nil : headword
-        }
-    }
+    @State private var chooseFile = false
+    @State private var isLoading = false
+    @State private var fileWords: [VocabularyImport.Word]?
+    @State private var filename: String?
+    @State private var deckName = "Imported words"
+    @State private var markKnown = false
+    @State private var didImport = false
 
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    TextEditor(text: $text)
-                        .frame(minHeight: 160)
-                        .accessibilityLabel("Japanese headwords")
-                } header: {
-                    Text("Word list")
-                } footer: {
-                    Text("Paste up to 500 Japanese headwords, one per line. For tab-separated lists, put the Japanese word first.")
-                }
-                if let result { Text(result).font(.subheadline) }
-                Button("Import as known") {
-                    do {
-                        let counts = try app.importKnownWords(headwords)
-                        result = "Added \(counts.added) · Marked known \(counts.updated) · No dictionary match \(counts.unmatched)"
-                    } catch {
-                        result = "Couldn’t save the import. Please try again."
+                Section("Source") {
+                    Button("Choose CSV, text or Anki deck", systemImage: "folder") { chooseFile = true }
+                    if isLoading { ProgressView("Reading file…") }
+                    if let filename, let fileWords {
+                        LabeledContent(filename, value: "\(fileWords.count) words")
+                        Button("Use a pasted list instead") {
+                            self.filename = nil
+                            self.fileWords = nil
+                            didImport = false
+                            result = nil
+                        }
+                    } else {
+                        TextEditor(text: $text)
+                            .frame(minHeight: 140)
+                            .accessibilityLabel("Japanese headwords")
+                            .onChange(of: text) { _, _ in didImport = false }
+                        Text("Paste one Japanese headword per line or choose a CSV, TSV, or Anki .apkg file.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                 }
-                .disabled(headwords.isEmpty || headwords.count > 500)
+                Section("Import options") {
+                    Toggle("Mark dictionary matches as known", isOn: $markKnown)
+                    if !markKnown {
+                        TextField("Deck name", text: $deckName)
+                    }
+                    Button(markKnown ? "Import as known" : "Create review deck") { importWords() }
+                        .disabled(didImport || isLoading || (fileWords == nil && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                    if let result { Text(result).font(.subheadline) }
+                }
             }
-            .navigationTitle("Import known words")
+            .navigationTitle("Import vocabulary")
             .navigationBarTitleDisplayMode(.inline)
+            .fileImporter(isPresented: $chooseFile, allowedContentTypes: [
+                .commaSeparatedText, .tabSeparatedText, .plainText,
+                UTType(filenameExtension: "apkg") ?? .data
+            ]) { selection in
+                if case .success(let url) = selection { readFile(url) }
+                else if case .failure(let error) = selection { result = error.localizedDescription }
+            }
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
                 }
             }
+        }
+    }
+
+    private func readFile(_ url: URL) {
+        isLoading = true
+        result = nil
+        Task {
+            defer { isLoading = false }
+            do {
+                fileWords = try await Task.detached(priority: .userInitiated) {
+                    try VocabularyImport.load(url)
+                }.value
+                filename = url.lastPathComponent
+                deckName = url.deletingPathExtension().lastPathComponent
+                didImport = false
+            } catch {
+                result = error.localizedDescription
+            }
+        }
+    }
+
+    private func importWords() {
+        do {
+            let entries = try fileWords ?? VocabularyImport.words(from: text)
+            guard !entries.isEmpty else { throw VocabularyImport.Failure.empty }
+            if markKnown {
+                let counts = try app.importKnownWords(Array(Set(entries.map(\.surface))).sorted())
+                result = "Added \(counts.added) · Marked known \(counts.updated) · No dictionary match \(counts.unmatched)"
+            } else {
+                let name = deckName.trimmingCharacters(in: .whitespacesAndNewlines)
+                let counts = try app.importReviewDeck(entries, named: name.isEmpty ? "Imported words" : String(name.prefix(80)))
+                result = "Deck created · \(counts.added) new words · \(counts.existing) from your vocabulary"
+            }
+            didImport = true
+        } catch {
+            result = error.localizedDescription
         }
     }
 }
@@ -397,6 +449,7 @@ struct SettingsSectionsCard: View {
     @Environment(\.openURL) private var openURL
     @AppStorage(PlaybackDefaults.quickChecksKey) private var quickChecksEnabled = true
     @State private var showGoalPicker: Bool = false
+    @State private var showStudyDataSources = false
     @State private var showManageSubs: Bool = false
     @State private var showCustomerCenter: Bool = false
     @State private var restoreMessage: String?
@@ -575,6 +628,9 @@ struct SettingsSectionsCard: View {
             Divider().padding(.leading, 52)
 
             settingsHeader("Legal & support")
+            SettingsRow(symbol: "books.vertical", title: "Japanese study data") { showStudyDataSources = true }
+                .sheet(isPresented: $showStudyDataSources) { StudyDataSourcesSheet() }
+            Divider().padding(.leading, 52)
             HStack(spacing: Spacing.m) {
                 Image(systemName: "chart.bar.xaxis")
                     .foregroundStyle(Color.designOrangeDeep)
@@ -653,5 +709,40 @@ struct SettingsSectionsCard: View {
         }
         .padding(.horizontal, Spacing.l)
         .frame(minHeight: 54)
+    }
+}
+
+private struct StudyDataSourcesSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("Dictionary") {
+                    Text("Jojo indexes English definitions and names from JMdict and JMnedict, © James William Breen and the Electronic Dictionary Research and Development Group, under CC BY-SA 4.0.")
+                    Link("JMdict and JMnedict source", destination: URL(string: "https://github.com/scriptin/jmdict-simplified/releases/tag/3.6.2%2B20261102210542")!)
+                    Link("EDRDG dictionary licence", destination: URL(string: "https://www.edrdg.org/edrdg/licence.html")!)
+                }
+                Section("Stroke order") {
+                    Text("Jojo samples stroke paths from KanjiVG by Ulrich Apel, licensed under CC BY-SA 3.0.")
+                    Link("KanjiVG", destination: URL(string: "https://github.com/KanjiVG/kanjivg")!)
+                    Link("CC BY-SA 3.0", destination: URL(string: "https://creativecommons.org/licenses/by-sa/3.0/")!)
+                }
+                Section("Kanji readings") {
+                    Text("Jojo extracts Japanese readings from KANJIDIC2, © James William Breen and the Electronic Dictionary Research and Development Group, under CC BY-SA 4.0.")
+                    Link("EDRDG dictionary licence", destination: URL(string: "https://www.edrdg.org/edrdg/licence.html")!)
+                }
+                Section("Pitch accent") {
+                    Text("The pitch accent notation was provided by Uros O. through Kanjium. Jojo indexes matching spellings and readings under CC BY-SA 4.0.")
+                    Link("Kanjium", destination: URL(string: "https://github.com/mifunetoshiro/kanjium")!)
+                    Link("CC BY-SA 4.0", destination: URL(string: "https://creativecommons.org/licenses/by-sa/4.0/")!)
+                }
+            }
+            .navigationTitle("Japanese study data")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            }
+        }
     }
 }

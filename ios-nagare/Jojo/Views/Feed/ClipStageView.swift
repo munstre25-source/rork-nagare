@@ -16,7 +16,6 @@ struct ClipStageView: View {
     var immersiveFeed: Bool = false
     /// Maximized grows the video while keeping the karaoke in its own section below.
     var videoExpanded: Bool = false
-    var showsTheaterControls: Bool = false
     var onTheaterPresentationChange: (Bool) -> Void = { _ in }
     var onToggleVideoSize: (() -> Void)? = nil
     var nextClip: Clip? = nil
@@ -32,11 +31,15 @@ struct ClipStageView: View {
     var reportsCoachAnchors: Bool = false
     /// Reserved top space: the full header for wide clips, only the solid progress strip for Shorts.
     var topInset: CGFloat = 0
-    /// Early on, one quiet line under the controls says what tapping a word does.
+    /// Part of a full-bleed page painted below the readable and interactive content.
+    var bottomInset: CGFloat = 0
+    var bottomSafeArea: CGFloat = 0
+    var portraitHeaderScrimHeight: CGFloat = 0
 
     @Environment(PlaybackCoordinator.self) private var coordinator
     @Environment(WordLookupController.self) private var lookup
     @Environment(AppModel.self) private var app
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("jojo.wordSavedHintShown") private var hasShownWordSavedHint = false
     @State private var wordSavedHint: String?
     /// CC removes every subtitle layer on every clip until it is turned back on.
@@ -47,16 +50,17 @@ struct ClipStageView: View {
     private var showsShortsCaptions: Bool { !subtitlesHidden }
     /// Three wrapped Japanese rows plus readings, translation, and panel padding.
     @ScaledMetric(relativeTo: .body) private var karaokeReadingHeight: CGFloat = 320
-    @ScaledMetric(relativeTo: .body) private var landscapeKaraokeHeight: CGFloat = 200
+    @ScaledMetric(relativeTo: .body) private var defaultPortraitReadingHeight: CGFloat = 174
+    @ScaledMetric(relativeTo: .body) private var landscapeKaraokeHeight: CGFloat = 320
 
     private var theaterReadingHeight: CGFloat {
         clip.isPortraitVideo ? karaokeReadingHeight : landscapeKaraokeHeight
     }
-    @State private var playbackControlsHeight: CGFloat = 88
     @State private var channelRowHeight: CGFloat = 48
     @State private var actionRowHeight: CGFloat = 56
     @State private var transcriptReportLineIndex: Int?
     @State private var showTranscriptReport = false
+    @State private var sentenceStudy: SentenceStudyRequest?
     /// Top of the words, retained for transcript layout diagnostics.
     @State private var transcriptTop: CGFloat = 0
     /// Bottom of the picture, retained for stage layout diagnostics.
@@ -87,24 +91,6 @@ struct ClipStageView: View {
         min(max(0, size.width - 24), 560)
     }
 
-    /// Kiku normal feed: the landscape player runs edge to edge at its true 16:9.
-    private func videoSize(in size: CGSize) -> CGSize {
-        if isCompactLandscape(size) {
-            // Landscape resting: the words take a trailing column, the picture takes the
-            // rest. Stacking there would glue the video to the top edge and leave the
-            // bottom half of the page dead.
-            let words = wordsColumnWidth(in: size.width)
-            let maxHeight = max(0, size.height - (showsChannelRow ? channelRowHeight : 0) - actionRowHeight - 22)
-            let width = min(size.width - words - 44, maxHeight * 16 / 9, 900)
-            return CGSize(width: width, height: width * 9 / 16)
-        }
-        return RestingFeedGeometry.make(
-            in: size, preferredCaptionHeight: theaterReadingHeight,
-            channelHeight: showsChannelRow ? channelRowHeight : 0,
-            controlsHeight: actionRowHeight
-        ).videoSize
-    }
-
     /// Maximize uses the largest 16:9 frame that fits the whole feed viewport without cropping.
     private func expandedVideoSize(in size: CGSize) -> CGSize {
         return LandscapeTheaterGeometry.make(
@@ -112,7 +98,7 @@ struct ClipStageView: View {
             preferredCaptionHeight: showsShortsCaptions ? theaterReadingHeight : 0,
             // Keep this space reserved while the controls fade so the video and karaoke
             // never jump when the learner taps the maximized player.
-            controlsHeight: clip.isPortraitVideo ? playbackControlsHeight : actionRowHeight,
+            controlsHeight: actionRowHeight,
             videoAspect: resolvedAspect
         ).videoSize
     }
@@ -131,7 +117,7 @@ struct ClipStageView: View {
     /// Maximized landscape page: video, karaoke with timer beneath, and a trailing control rail.
     private var showsMaximizedLandscape: Bool { usesFlexibleVideo && videoExpanded && !clip.isPortraitVideo }
 
-    /// Portrait Shorts fill the card; karaoke sits on a bottom gradient of the picture.
+    /// Normal portrait reads below the player. Full-screen immersion keeps its on-picture karaoke.
     private var showsShortsStage: Bool { usesFlexibleVideo && clip.isPortraitVideo }
 
     var body: some View {
@@ -139,7 +125,8 @@ struct ClipStageView: View {
             if showsShortsStage {
                 GeometryReader { geo in
                     let contentHeight = max(0, geo.size.height - topInset)
-                    shortsStage(in: CGSize(width: geo.size.width, height: contentHeight))
+                    shortsStage(in: CGSize(width: geo.size.width, height: contentHeight),
+                                screenHeight: max(0, geo.size.height - bottomSafeArea))
                         .frame(width: geo.size.width, height: contentHeight, alignment: .top)
                         .padding(.top, topInset)
                 }
@@ -148,19 +135,19 @@ struct ClipStageView: View {
                     // Keep the same AVPlayer-backed hierarchy when resizing. Replacing it with
                     // a full-page view while a paged LazyVStack is animating can detach the
                     // player layer and crash UIKit.
+                    let readableSize = CGSize(width: geo.size.width, height: max(0, geo.size.height - bottomInset))
                     let resting = RestingFeedGeometry.make(
-                        in: geo.size,
+                        in: readableSize,
                         preferredCaptionHeight: theaterReadingHeight,
                         channelHeight: showsChannelRow ? channelRowHeight : 0,
                         controlsHeight: actionRowHeight
                     )
-                    let expandedSize = expandedVideoSize(in: geo.size)
+                    let expandedSize = expandedVideoSize(in: readableSize)
                     stage(
                         videoHeight: videoExpanded ? expandedSize.height : resting.videoSize.height,
                         videoWidth: videoExpanded ? expandedSize.width : resting.videoSize.width,
                         columnWidth: columnWidth(in: geo.size),
-                        stageSize: geo.size,
-                        restingCaptionHeight: videoExpanded ? nil : resting.captionHeight
+                        stageSize: readableSize
                     )
                     .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
                 }
@@ -169,12 +156,9 @@ struct ClipStageView: View {
                 stage(videoHeight: nil, videoWidth: nil, columnWidth: nil)
             }
         }
-        // No outer bottom padding — even a few points makes the next clip peep under the dock.
-        .onChange(of: app.profile.tapWordsEnabled) { _, enabled in
-            if !enabled && isPopupHere { dismiss() }
-        }
+        // The full page, including its backdrop, travels with the pager.
         .frame(maxWidth: .infinity, maxHeight: immersiveFeed ? .infinity : nil, alignment: .top)
-        .background(usesFlexibleVideo || immersiveFeed ? Color.watchBackground : Color.clear)
+        .background(immersiveFeed ? (showsShortsStage && videoExpanded ? Color.watchBackground : Color.immersionSurface) : Color.clear)
         .coordinateSpace(name: StageSpace.name)
         .overlay {
             if isPopupHere { popupLayer }
@@ -220,6 +204,9 @@ struct ClipStageView: View {
                 TranscriptCorrectionSheet(clip: clip, lineIndex: lineIndex)
             }
         }
+        .sheet(item: $sentenceStudy) { request in
+            SentenceStudyView(player: request.player, lineIndex: request.lineIndex)
+        }
     }
 
     @ViewBuilder
@@ -227,8 +214,7 @@ struct ClipStageView: View {
         videoHeight: CGFloat?,
         videoWidth: CGFloat?,
         columnWidth: CGFloat?,
-        stageSize: CGSize? = nil,
-        restingCaptionHeight: CGFloat? = nil
+        stageSize: CGSize? = nil
     ) -> some View {
         let player = coordinator.player(for: clip)
         restingStage(
@@ -236,8 +222,7 @@ struct ClipStageView: View {
             videoHeight: videoHeight,
             videoWidth: videoWidth,
             columnWidth: columnWidth,
-            stageSize: stageSize,
-            restingCaptionHeight: restingCaptionHeight
+            stageSize: stageSize
         )
     }
 
@@ -246,16 +231,13 @@ struct ClipStageView: View {
         videoHeight: CGFloat?,
         videoWidth: CGFloat?,
         columnWidth: CGFloat?,
-        stageSize: CGSize? = nil,
-        restingCaptionHeight: CGFloat? = nil
+        stageSize: CGSize? = nil
     ) -> some View {
         let maximized = showsMaximizedLandscape
         return Group {
-            if !maximized && isCompactLandscape(stageSize) {
+            if isCompactLandscape(stageSize) {
                 compactLandscapeStage(
                     player: player,
-                    videoWidth: videoWidth,
-                    videoHeight: videoHeight,
                     stageSize: stageSize ?? .zero,
                     columnWidth: columnWidth
                 )
@@ -266,8 +248,7 @@ struct ClipStageView: View {
                     videoWidth: videoWidth,
                     columnWidth: columnWidth,
                     stageSize: stageSize,
-                    maximized: maximized,
-                    restingCaptionHeight: restingCaptionHeight
+                    maximized: maximized
                 )
             }
         }
@@ -277,12 +258,14 @@ struct ClipStageView: View {
     /// edge, no dead space at the bottom.
     private func compactLandscapeStage(
         player: (any ClipPlayer)?,
-        videoWidth: CGFloat?,
-        videoHeight: CGFloat?,
         stageSize: CGSize,
         columnWidth: CGFloat?
     ) -> some View {
         let wordsWidth = wordsColumnWidth(in: stageSize.width)
+        let pictureAspect = resolvedAspect
+        let availableHeight = max(0, stageSize.height - actionRowHeight - (showsChannelRow ? channelRowHeight : 0) - 22)
+        let availableWidth = max(0, stageSize.width - wordsWidth - 38)
+        let pictureWidth = min(availableWidth, availableHeight * pictureAspect)
         return VStack(spacing: 8) {
             if showsChannelRow {
                 ChannelRow(clip: clip, trailing: channelTrailing, showsFollow: false, emphasizesTitle: false)
@@ -310,13 +293,14 @@ struct ClipStageView: View {
                             onFullscreen: onFullscreen,
                             onInfo: immersiveFeed ? nil : onInfo,
                             onShadowing: immersiveFeed ? nil : onShadowing,
-                            fitsFrame: false,
+                            fitsFrame: true,
                             onSkip: onSkip
                         )
-                        .modifier(ClipVideoFrame(width: videoWidth, height: videoHeight, aspect: resolvedAspect))
+                        .modifier(ClipVideoFrame(width: pictureWidth, height: pictureWidth / pictureAspect, aspect: pictureAspect))
 
-                        if immersiveFeed, let onToggleVideoSize, !isPopupHere {
-                            VideoSizeBox(expanded: false, action: onToggleVideoSize)
+                        if immersiveFeed, clip.hasLocalVideo || !clip.hasRealVideo,
+                           !videoExpanded, let onToggleVideoSize, !isPopupHere {
+                            VideoSizeBox(expanded: videoExpanded, action: onToggleVideoSize)
                                 .padding(8)
                                 .transition(.opacity)
                         }
@@ -330,9 +314,9 @@ struct ClipStageView: View {
                             player: player,
                             onInfo: onInfo,
                             videoExpanded: videoExpanded,
-                            onToggleVideoSize: nil
+                            onToggleVideoSize: videoExpanded || (clip.hasRealVideo && !clip.hasLocalVideo) ? onToggleVideoSize : nil
                         )
-                        .frame(width: videoWidth)
+                        .frame(width: pictureWidth)
                     }
                 }
 
@@ -346,7 +330,6 @@ struct ClipStageView: View {
                     }
                 }
                     .frame(width: wordsWidth, alignment: .top)
-                    .frame(maxHeight: immersiveFeed && !clip.isPortraitVideo ? min(landscapeKaraokeHeight, stageSize.height * 0.58) : nil, alignment: .top)
                     .frame(maxHeight: .infinity, alignment: .top)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -355,86 +338,19 @@ struct ClipStageView: View {
         .padding(.bottom, 6)
     }
 
-    /// Wide-screen theater keeps the same playback row under the picture as the default feed,
-    /// with the karaoke in the adjacent reading column.
-    private func maximizedLandscapeStage(
-        player: (any ClipPlayer)?,
-        videoWidth: CGFloat?,
-        videoHeight: CGFloat?,
-        stageSize: CGSize,
-        columnWidth: CGFloat?
-    ) -> some View {
-        let wordsWidth = wordsColumnWidth(in: stageSize.width)
-        return HStack(alignment: .center, spacing: 12) {
-            VStack(spacing: 6) {
-                ClipVideoView(
-                    clip: clip,
-                    player: player,
-                    showsControls: false,
-                    showsRail: false,
-                    compactChrome: true,
-                    onActivate: onActivate,
-                    onFullscreen: onFullscreen,
-                    fitsFrame: true,
-                    onSkip: onSkip
-                )
-                .modifier(ClipVideoFrame(width: videoWidth, height: videoHeight, aspect: resolvedAspect))
-                .coachTarget(.video, active: isCoachPage)
-                .modifier(FrameBottomReader(bottom: $videoBottom))
-
-                ClipActionRow(
-                    clip: clip,
-                    player: player,
-                    onInfo: onInfo,
-                    onShadowing: onShadowing,
-                    videoExpanded: true,
-                    onToggleVideoSize: nil
-                )
-                .opacity(showsTheaterControls ? 1 : 0)
-                .allowsHitTesting(showsTheaterControls)
-                .accessibilityHidden(!showsTheaterControls)
-            }
-            .frame(width: max(0, stageSize.width - wordsWidth - 36))
-
-            Group {
-                if showsShortsCaptions {
-                    theaterKaraoke(player: player)
-                } else {
-                    Color.clear
-                }
-            }
-            .frame(width: wordsWidth, alignment: .top)
-            .frame(maxHeight: .infinity, alignment: .top)
-            .background(Color.karaokePaper)
-            .coachTarget(.transcript, active: isCoachPage)
-            .modifier(TranscriptTopReader(top: $transcriptTop))
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-        .padding(.horizontal, 12)
-        .padding(.top, 16)
-        .padding(.bottom, 10)
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 28).onEnded { _ in
-                onRevealWatchChrome()
-            }
-        )
-    }
-
     private func fullStage(
         player: (any ClipPlayer)?,
         videoHeight: CGFloat?,
         videoWidth: CGFloat?,
         columnWidth: CGFloat?,
         stageSize: CGSize? = nil,
-        maximized: Bool,
-        restingCaptionHeight: CGFloat? = nil
+        maximized: Bool
     ) -> some View {
         let layoutSize = stageSize ?? CGSize(width: videoWidth ?? 360, height: 640)
-        let usesLandscapeActionRow = maximized && !clip.isPortraitVideo
         let theater = LandscapeTheaterGeometry.make(
             in: layoutSize,
             preferredCaptionHeight: showsShortsCaptions ? theaterReadingHeight : 0,
-            controlsHeight: maximized ? (usesLandscapeActionRow ? actionRowHeight : playbackControlsHeight) : 0,
+            controlsHeight: maximized ? actionRowHeight : 0,
             videoAspect: resolvedAspect
         )
         return VStack(spacing: 0) {
@@ -476,12 +392,13 @@ struct ClipStageView: View {
                     onFullscreen: onFullscreen,
                     onInfo: immersiveFeed ? nil : onInfo,
                     onShadowing: immersiveFeed ? nil : onShadowing,
-                    fitsFrame: maximized,
+                    fitsFrame: true,
                     onSkip: onSkip
                 )
                 .modifier(ClipVideoFrame(width: videoWidth, height: videoHeight, aspect: resolvedAspect))
 
-                if immersiveFeed, !maximized, let onToggleVideoSize, !isPopupHere {
+                if immersiveFeed, clip.hasLocalVideo || !clip.hasRealVideo,
+                   !maximized, let onToggleVideoSize, !isPopupHere {
                     VideoSizeBox(expanded: false, action: onToggleVideoSize)
                         .padding(8)
                         .transition(.opacity)
@@ -493,84 +410,42 @@ struct ClipStageView: View {
             // Picture keeps its budget when subtitle aids grow; karaoke scrolls inside its well.
             .layoutPriority(1)
 
-            if usesLandscapeActionRow {
+            if immersiveFeed {
                 ClipActionRow(
                     clip: clip,
                     player: player,
                     onInfo: onInfo,
                     onShadowing: onShadowing,
-                    videoExpanded: true,
-                    onToggleVideoSize: nil
+                    videoExpanded: maximized,
+                    onToggleVideoSize: maximized || (clip.hasRealVideo && !clip.hasLocalVideo) ? onToggleVideoSize : nil
                 )
-                    .frame(width: videoWidth)
-                    .opacity(showsTheaterControls ? 1 : 0)
-                    .allowsHitTesting(showsTheaterControls)
-                    .accessibilityHidden(!showsTheaterControls)
-            }
-
-            if maximized {
-                if showsShortsCaptions {
-                    Group {
-                        if resolvedAspect < 1 {
-                            shortsKaraoke(player: player, maxHeight: theater.captionHeight)
-                        } else {
-                            theaterKaraoke(player: player)
-                        }
+                .frame(width: maximized ? videoWidth : columnWidth)
+                .frame(maxWidth: .infinity)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                    if height.isFinite, height > 0, abs(height - actionRowHeight) > 1 {
+                        actionRowHeight = height
                     }
-                        .padding(.horizontal, 16)
-                        .frame(maxHeight: usesLandscapeActionRow ? .infinity : theater.captionHeight)
-                        .padding(.top, LandscapeTheaterGeometry.spacing)
-                        .background(showsShortsCaptions ? Color.karaokePaper : Color.clear)
                 }
-                if clip.isPortraitVideo {
-                    playbackControls(player: player, sourceMark: "YouTube")
-                        .padding(.horizontal, 12)
-                        .padding(.top, LandscapeTheaterGeometry.spacing)
-                        .opacity(showsTheaterControls ? 1 : 0)
-                        .allowsHitTesting(showsTheaterControls)
-                        .accessibilityHidden(!showsTheaterControls)
-                }
-                Spacer(minLength: 0)
             } else {
-                if immersiveFeed {
-                    ClipActionRow(
-                        clip: clip,
-                        player: player,
-                        onInfo: onInfo,
-                        videoExpanded: videoExpanded,
-                        // Corner box on the video owns resize; keep strip free of a second control.
-                        onToggleVideoSize: nil
-                    )
-                    .frame(width: columnWidth)
-                    .frame(maxWidth: .infinity)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                        if height.isFinite, height > 0, abs(height - actionRowHeight) > 1 {
-                            actionRowHeight = height
-                        }
-                    }
-                }
-
-                // Start the reading window directly under the controls.
-                Color.clear.frame(height: immersiveFeed ? 6 : 10)
-
-                Group {
-                    if subtitlesHidden && immersiveFeed {
-                        Color.clear
-                    } else {
-                        transcript(player: player, showsLearningControls: false)
-                            .coachTarget(.transcript, active: isCoachPage)
-                            .modifier(TranscriptTopReader(top: $transcriptTop))
-                    }
-                }
-                    .frame(width: columnWidth)
-                    .frame(maxHeight: immersiveFeed && !clip.isPortraitVideo ? restingCaptionHeight : nil, alignment: .top)
-                    .frame(
-                        maxWidth: .infinity,
-                        maxHeight: usesFlexibleVideo || immersiveFeed ? .infinity : nil,
-                        alignment: .top
-                    )
-                    .clipped()
+                Color.clear.frame(height: 10)
             }
+
+            Group {
+                if subtitlesHidden && immersiveFeed {
+                    Color.clear
+                } else {
+                    transcript(player: player, showsLearningControls: false)
+                        .coachTarget(.transcript, active: isCoachPage)
+                        .modifier(TranscriptTopReader(top: $transcriptTop))
+                }
+            }
+            .frame(width: immersiveFeed ? stageSize.map { min($0.width, 640) } : columnWidth)
+            .frame(
+                maxWidth: .infinity,
+                maxHeight: usesFlexibleVideo || immersiveFeed ? .infinity : nil,
+                alignment: .top
+            )
+            .clipped()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .clipped()
@@ -578,20 +453,30 @@ struct ClipStageView: View {
 
     // MARK: Shorts: picture under the floating header, rail on the right, karaoke below.
 
-    private func shortsStage(in size: CGSize) -> some View {
+    private func shortsStage(in size: CGSize, screenHeight: CGFloat) -> some View {
         let player = coordinator.player(for: clip)
         let focus = videoExpanded
         let captionsOn = showsShortsCaptions
         // Normal portrait playback always keeps its reading well. Hiding captions must not
         // double as the focus/maximize action; only the dedicated size button changes that.
         let karaokeBelow = !focus
+        let quickSettingsInGutter = karaokeBelow && captionsOn && size.width >= 288
+        let readableSize = CGSize(width: size.width, height: max(0, size.height - bottomInset))
         let layout = ShortsFeedGeometry.make(
-            in: size,
-            preferredCaptionHeight: karaokeReadingHeight,
+            in: readableSize,
+            preferredCaptionHeight: defaultPortraitReadingHeight,
             captionsVisible: captionsOn,
-            focused: focus
+            focused: focus,
+            footerHeight: focus ? 34 : 18,
+            screenHeight: screenHeight,
+            videoAspect: resolvedAspect
         )
         let videoHeight = layout.videoHeight
+        let railInset = min(44, max(0, size.width - 200) / 2)
+        let mediaWidth = focus ? nil : ShortsFeedGeometry.mediaWidth(
+            in: CGSize(width: size.width, height: videoHeight),
+            aspect: resolvedAspect, railInset: railInset
+        )
         let bandHeight = focus && captionsOn
             ? ShortsStageGeometry.make(in: CGSize(width: size.width, height: videoHeight),
                                        preferredCaptionHeight: karaokeReadingHeight,
@@ -610,29 +495,34 @@ struct ClipStageView: View {
                     onActivate: onActivate,
                     onFullscreen: onFullscreen,
                     fitsFrame: true,
+                    portraitVideoWidth: mediaWidth,
                     onSkip: onSkip
                 )
                 // Explicit width: an aspect-fill poster must never widen the stack.
                 .frame(width: size.width, height: videoHeight)
                 .clipped()
                 .background(Color.bgPlayer)
+                .overlay(alignment: .top) {
+                    if let mediaWidth, portraitHeaderScrimHeight > 0 {
+                        LinearGradient(colors: [.black.opacity(0.80), .black.opacity(0.55), .clear],
+                                       startPoint: .top, endPoint: .bottom)
+                            .frame(width: mediaWidth, height: portraitHeaderScrimHeight)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
                 .coachTarget(.video, active: isCoachPage)
 
-                // YouTube fills unused portrait-video space with a blurred duplicate.
-                // Mask just those side gutters in the regular Shorts feed.
-                if karaokeBelow {
-                    let pictureWidth = min(size.width, videoHeight * 9 / 16)
-                    HStack(spacing: 0) {
-                        Color.black
-                        Color.clear.frame(width: pictureWidth)
-                        Color.black
-                    }
-                    .frame(width: size.width, height: videoHeight)
-                    .allowsHitTesting(false)
+                if quickSettingsInGutter, !isPopupHere, let mediaWidth {
+                    KaraokeQuickSettingsToggle(onPicture: true)
+                        .frame(width: (size.width - mediaWidth) / 2)
+                        .padding(.bottom, 4)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
-                if focus && captionsOn && bandHeight > 0 {
+                if bandHeight > 0 {
                     shortsKaraokeBand(player: player, width: size.width, height: bandHeight)
+                        .transition(.opacity)
                 }
 
                 if !isPopupHere {
@@ -640,12 +530,13 @@ struct ClipStageView: View {
                         clip: clip,
                         player: player,
                         expanded: focus,
+                        compact: videoHeight < 226,
                         onInfo: onInfo,
                         onToggleSize: onToggleVideoSize,
                         onPresentationChange: onTheaterPresentationChange
                     )
-                    .padding(.trailing, 8)
-                    .padding(.bottom, focus && captionsOn ? max(0, bandHeight - 96) + 8 : 8)
+                    .padding(.trailing, focus ? 8 : max(0, railInset - 44))
+                    .padding(.bottom, focus ? (captionsOn ? max(0, bandHeight - 96) + 8 : 8) : 6)
                     .frame(width: size.width, height: videoHeight, alignment: .bottomTrailing)
                     .opacity(railHidden ? 0 : 1)
                     .allowsHitTesting(!railHidden)
@@ -658,25 +549,23 @@ struct ClipStageView: View {
             .modifier(FrameBottomReader(bottom: $videoBottom))
 
             if karaokeBelow {
-                ShortsFooter(clip: clip, player: player, onPicture: false, sourceMark: "Shorts", showsSourceMark: false)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
+                ShortsFooter(clip: clip, player: player, onPicture: false, showsSourceMark: false,
+                             inlineClock: true)
+                    .padding(.horizontal, 8)
                     .frame(width: size.width, height: layout.footerHeight)
                     .accessibilityHidden(railHidden)
 
                 Group {
                     if captionsOn {
-                        transcript(player: player, showsLearningControls: false, showsLineTools: false)
+                        transcript(player: player, showsLearningControls: false, showsLineTools: false,
+                                   quickSettingsInGutter: quickSettingsInGutter)
                             .coachTarget(.transcript, active: isCoachPage)
                             .modifier(TranscriptTopReader(top: $transcriptTop))
-                            .padding(.horizontal, 14)
-                            .padding(.top, 8)
                     } else {
                         Color.clear
                     }
                 }
-                .frame(width: size.width, height: layout.karaokeHeight, alignment: .top)
-                .background(Color.karaokePaper)
+                .frame(width: size.width, height: layout.karaokeHeight + bottomInset, alignment: .top)
                 .clipped()
             }
 
@@ -690,67 +579,9 @@ struct ClipStageView: View {
             }
         }
         .frame(width: size.width, height: size.height, alignment: .top)
-        .background(Color.watchBackground)
+        .background(focus ? Color.watchBackground : Color.clear)
         .animation(.snappy(duration: 0.28), value: captionsOn)
         .clipped()
-    }
-
-    private func playbackControls(player: (any ClipPlayer)?, sourceMark: String) -> some View {
-        VStack(spacing: 2) {
-            theaterControls(player: player)
-            ShortsFooter(
-                clip: clip,
-                player: player,
-                onPicture: false,
-                sourceMark: sourceMark,
-                showsSourceMark: false
-            )
-        }
-        .padding(.vertical, 4)
-        .fixedSize(horizontal: false, vertical: true)
-        .background(Color.bgSurfaceDark)
-        .onGeometryChange(for: CGFloat.self) { proxy in
-            proxy.size.height
-        } action: { height in
-            if height.isFinite, height > 0, abs(height - playbackControlsHeight) > 1 {
-                playbackControlsHeight = height
-            }
-        }
-    }
-
-    private func theaterControls(player: (any ClipPlayer)?, vertical: Bool = false) -> some View {
-        TheaterPlaybackControls(
-            clip: clip,
-            player: player,
-            expanded: videoExpanded,
-            vertical: vertical,
-            showsCaptions: Binding(get: { !subtitlesHidden }, set: { subtitlesHidden = !$0 }),
-            onInfo: onInfo,
-            onMinimize: onToggleVideoSize,
-            onPresentationChange: onTheaterPresentationChange
-        )
-        .opacity(isPopupHere ? 0 : 1)
-        .allowsHitTesting(!isPopupHere)
-    }
-
-    private func theaterKaraoke(player: (any ClipPlayer)?) -> some View {
-        transcript(player: player, showsLearningControls: false, showsLineTools: false)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .coachTarget(.transcript, active: isCoachPage)
-            .modifier(TranscriptTopReader(top: $transcriptTop))
-    }
-
-    private func shortsKaraoke(
-        player: (any ClipPlayer)?,
-        maxHeight: CGFloat
-    ) -> some View {
-        // Legacy well path for maximized portrait theater stacks that still sit under the picture.
-        transcript(player: player, showsLearningControls: false, showsLineTools: false, onPicture: false)
-            .frame(maxWidth: .infinity, maxHeight: maxHeight, alignment: .top)
-            .coachTarget(.transcript, active: isCoachPage)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4)
-            .modifier(TranscriptTopReader(top: $transcriptTop))
     }
 
     /// Three-line karaoke on a soft bottom scrim so portrait footage shows through the band.
@@ -811,7 +642,8 @@ struct ClipStageView: View {
         player: (any ClipPlayer)?,
         showsLearningControls: Bool = true,
         showsLineTools: Bool = false,
-        onPicture: Bool = false
+        onPicture: Bool = false,
+        quickSettingsInGutter: Bool = false
     ) -> some View {
         let usesPortraitImmersionTextSettings = immersiveFeed && clip.isPortraitVideo && videoExpanded
         return VStack(spacing: Spacing.s) {
@@ -836,11 +668,17 @@ struct ClipStageView: View {
                 showsLineTools: showsLineTools,
                 onPicture: onPicture,
                 sentenceMenuPlayer: immersiveFeed && coordinator.activeClipId == clip.id ? player : nil,
-                landscapeReadingWindow: immersiveFeed && !clip.isPortraitVideo,
-                portraitReadingPlate: immersiveFeed && clip.isPortraitVideo && !videoExpanded && !onPicture,
-                fadesTopLines: videoExpanded && !clip.isPortraitVideo
+                onStudySentence: { index in
+                    guard coordinator.activeClipId == clip.id, let player else { return }
+                    sentenceStudy = SentenceStudyRequest(player: player, lineIndex: index)
+                }
             )
-            .modifier(OptionalTypeSize(index: usesPortraitImmersionTextSettings ? karaokeTextSize : 1))
+            .environment(\.karaokeReadingBottomInset, onPicture ? 0 : bottomInset)
+            .environment(\.karaokeQuickToggleInGutter, quickSettingsInGutter)
+            .environment(
+                \.portraitKaraokeSize,
+                showsShortsStage && !videoExpanded && !onPicture ? KaraokeSizePreset(storedValue: karaokeTextSize) : nil
+            )
             .environment(
                 \.amberImmersionKaraoke,
                 usesPortraitImmersionTextSettings && immersionStyle == ImmersionKaraokeStyle.amber.rawValue
@@ -877,7 +715,7 @@ struct ClipStageView: View {
     }
 
     private func dismiss() {
-        withAnimation(Motion.popupSpring) {
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
             lookup.dismiss()
         }
     }
@@ -1280,16 +1118,14 @@ struct TranscriptSection: View {
     var showsLineTools: Bool = true
     var onPicture: Bool = false
     var sentenceMenuPlayer: (any ClipPlayer)? = nil
-    var landscapeReadingWindow = false
-    var portraitReadingPlate = false
-    var fadesTopLines = false
+    var onStudySentence: ((Int) -> Void)?
 
     var body: some View {
         LiveTranscriptPanel(
             clip: clip,
             currentLine: player?.currentLineIndex ?? 0,
-            spokenToken: player?.isPlaying == true ? player?.currentTokenIndex : nil,
-            isPlaying: player?.isPlaying == true,
+            spokenToken: player?.currentTokenIndex,
+            isPlaying: player?.isMediaPlaying == true,
             currentTime: player?.currentTime ?? 0,
             pulseTokenIndex: pulseTokenIndex,
             isPulsing: isPulsing,
@@ -1302,9 +1138,9 @@ struct TranscriptSection: View {
             showsLineTools: showsLineTools,
             onPicture: onPicture,
             sentenceMenuPlayer: sentenceMenuPlayer,
-            landscapeReadingWindow: landscapeReadingWindow,
-            portraitReadingPlate: portraitReadingPlate,
-            fadesTopLines: fadesTopLines
+            onStudySentence: onStudySentence,
+            seekRevision: player?.seekRevision ?? 0,
+            playbackRate: player?.rate ?? 1
         )
     }
 }

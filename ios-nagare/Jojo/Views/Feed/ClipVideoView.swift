@@ -1,5 +1,7 @@
 import SwiftUI
 import AVFoundation
+import UIKit
+import OSLog
 
 /// Formats seconds as m:ss.
 nonisolated func formatClock(_ seconds: Double) -> String {
@@ -21,34 +23,58 @@ struct ClipVideoView: View {
     var onShadowing: (() -> Void)?
     /// Shows the entire picture inside the frame, the way the maximized feed does.
     var fitsFrame: Bool = false
+    /// A portrait stage can leave space beside the embed for non-player controls.
+    var portraitVideoWidth: CGFloat? = nil
     /// Advance the feed when a YouTube embed cannot be recovered.
     var onSkip: (() -> Void)? = nil
 
     @Environment(AppModel.self) private var app
     @Environment(PlaybackCoordinator.self) private var coordinator
     @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @State private var saveBurst: Bool = false
     @State private var savedWordLabel: String?
-    @GestureState private var holdingToSlow = false
     @State private var showFeatureRequest = false
+    @State private var centerControlsVisible = false
+    @State private var isScrubbing = false
+    @State private var hideControlsTask: Task<Void, Never>?
+    private static let playbackLog = Logger(subsystem: "com.socialreporthq.jojo", category: "PlaybackControls")
+
+    private var usesProviderControls: Bool { player is YouTubeClipPlayer }
+    private var playbackRequested: Bool { coordinator.playbackRequested(for: clip) }
+    private var mediaPlaying: Bool { player?.isMediaPlaying == true }
+    private var popupPresented: Bool { coordinator.popupPlaybackRequested != nil }
 
     var body: some View {
         ZStack {
             surface
+                .frame(width: portraitVideoWidth)
+                .clipped()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if !usesProviderControls && !embedFailed {
+                VideoSurfaceGestures(
+                    onTap: tapToTogglePlayback,
+                    onDoubleTap: doubleTapSave,
+                    onHold: handleHold
+                )
+                .accessibilityHidden(true)
+            }
             if embedFailed {
                 embedFailure
             }
-            if !coordinator.playbackRequested(for: clip), !coordinator.isHoldSlowActive, !embedFailed {
-                Image(systemName: "play.fill")
-                    .font(.system(size: 30, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 68, height: 68)
-                    .background(.black.opacity(0.35), in: Circle())
-                    .overlay(Circle().strokeBorder(.white.opacity(0.2), lineWidth: 1))
-                    .transition(.scale.combined(with: .opacity))
-                    .allowsHitTesting(false)
+            if !usesProviderControls && !popupPresented && !coordinator.isHoldSlowActive {
+                if playbackRequested && !mediaPlaying {
+                    ProgressView()
+                        .tint(.white)
+                        .allowsHitTesting(false)
+                        .accessibilityLabel("Loading video")
+                } else if !playbackRequested || centerControlsVisible || voiceOver {
+                    centerControl
+                }
             }
-            if coordinator.isHoldSlowActive {
+            if !usesProviderControls && coordinator.isHoldSlowActive && coordinator.activeClipId == clip.id {
                 VStack(spacing: 6) {
                     Image(systemName: "tortoise.fill")
                         .font(.title2)
@@ -82,35 +108,46 @@ struct ClipVideoView: View {
             }
         }
         .contentShape(Rectangle())
-        .gesture(videoGesture)
-        .onChange(of: holdingToSlow) { _, holding in
-            if holding {
-                guard !embedFailed else { return }
-                if coordinator.player(for: clip) == nil { onActivate() }
-                guard coordinator.activeClipId == clip.id else { return }
-                coordinator.beginHoldSlow()
-                Haptics.medium()
-            } else if coordinator.activeClipId == clip.id {
-                coordinator.endHoldSlow()
-            }
+        .onChange(of: mediaPlaying) { _, playing in
+            #if DEBUG
+            Self.playbackLog.debug("Media state clip=\(clip.id, privacy: .public) playing=\(playing) time=\(player?.currentTime ?? 0)")
+            #endif
+            scheduleControlsHide()
+        }
+        .onChange(of: playbackRequested) { _, _ in scheduleControlsHide() }
+        .onChange(of: isScrubbing) { _, scrubbing in
+            if scrubbing { revealControls() } else { scheduleControlsHide() }
+        }
+        .onChange(of: popupPresented) { _, _ in resetControls() }
+        .onChange(of: voiceOver) { _, _ in scheduleControlsHide() }
+        .onChange(of: usesProviderControls) { _, _ in resetControls() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { resetControls() }
+        }
+        .onChange(of: clip.id) { _, _ in resetControls() }
+        .onChange(of: coordinator.activeClipId) { _, activeID in
+            if activeID != clip.id { resetControls() }
         }
         .onDisappear {
-            if coordinator.activeClipId == clip.id && holdingToSlow {
+            resetControls()
+            if coordinator.activeClipId == clip.id {
                 coordinator.endHoldSlow()
             }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(clip.title) video")
-        .accessibilityHint("Double tap to save the current line. Hold to slow and loop.")
+        .accessibilityHint(usesProviderControls ? "" : "Tap to show playback controls. Hold to slow and loop.")
         .accessibilityAction(named: "Play or pause") { togglePlayback() }
         .accessibilityAction(named: "Save current line") { doubleTapSave() }
         .accessibilityAction(named: "Save to favorites") { _ = app.toggleFavorite(clip.id) }
-        .overlay(alignment: .topLeading) { sourceBadge }
+        .overlay(alignment: .topLeading) {
+            if !usesProviderControls { sourceBadge }
+        }
         .overlay(alignment: .trailing) {
-            if showsRail { rail }
+            if showsRail && !usesProviderControls { rail }
         }
         .overlay(alignment: .bottom) {
-            if showsControls { controls }
+            if showsControls && !usesProviderControls { controls }
         }
         .task(id: embedFailed) {
             // Never leave a learner staring at a dead clip: move on after a short beat.
@@ -129,24 +166,83 @@ struct ClipVideoView: View {
         .clipped()
     }
 
-    private var videoGesture: some Gesture {
-        let hold = LongPressGesture(minimumDuration: 0.35, maximumDistance: 48)
-            .sequenced(before: DragGesture(minimumDistance: 0))
-            .updating($holdingToSlow) { phase, holding, _ in
-                // The second phase lasts from hold recognition until release or cancellation.
-                if case .second(true, _) = phase { holding = true }
+    private var centerControl: some View {
+        Button(action: tapToTogglePlayback) {
+            Image(systemName: mediaPlaying ? "pause.fill" : "play.fill")
+                .font(.system(size: 24, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 54, height: 54)
+                .background(.black.opacity(0.38), in: Circle())
+                .frame(width: 64, height: 64)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(centerActionLabel)
+        .transition(.opacity)
+    }
+
+    private var centerActionLabel: String {
+        if mediaPlaying { return "Pause video" }
+        if let player, player.currentTime >= player.duration - 0.05 { return "Replay video" }
+        return "Play video"
+    }
+
+    private func revealControls() {
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+            centerControlsVisible = true
+        }
+        scheduleControlsHide()
+    }
+
+    private func tapToTogglePlayback() {
+        revealControls()
+        togglePlayback()
+    }
+
+    private func scheduleControlsHide() {
+        cancelControlsHide()
+        guard centerControlsVisible, mediaPlaying, !popupPresented,
+              !isScrubbing, !voiceOver, scenePhase == .active else { return }
+        #if DEBUG
+        Self.playbackLog.debug("Hide scheduled clip=\(clip.id, privacy: .public) time=\(player?.currentTime ?? 0)")
+        #endif
+        hideControlsTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled else { return }
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+                centerControlsVisible = false
             }
-        let taps = TapGesture(count: 2).exclusively(before: TapGesture())
-            .onEnded { tap in
-                switch tap {
-                case .first:
-                    doubleTapSave()
-                case .second:
-                    guard !embedFailed else { return }
-                    withAnimation(.snappy) { togglePlayback() }
-                }
-            }
-        return hold.exclusively(before: taps)
+            #if DEBUG
+            Self.playbackLog.debug("Hide fired clip=\(clip.id, privacy: .public)")
+            #endif
+        }
+    }
+
+    private func resetControls() {
+        cancelControlsHide()
+        centerControlsVisible = false
+        isScrubbing = false
+    }
+
+    private func cancelControlsHide() {
+        guard let hideControlsTask else { return }
+        hideControlsTask.cancel()
+        self.hideControlsTask = nil
+        #if DEBUG
+        Self.playbackLog.debug("Hide cancelled clip=\(clip.id, privacy: .public)")
+        #endif
+    }
+
+    private func handleHold(_ holding: Bool) {
+        if holding {
+            if coordinator.player(for: clip) == nil { onActivate() }
+            guard coordinator.activeClipId == clip.id else { return }
+            resetControls()
+            coordinator.beginHoldSlow()
+            Haptics.medium()
+        } else if coordinator.activeClipId == clip.id {
+            coordinator.endHoldSlow()
+        }
     }
 
     private func openFeatureRequest() {
@@ -197,8 +293,7 @@ struct ClipVideoView: View {
             ZStack {
                 ClipPosterView(clip: clip, showsSymbol: false)
                 YouTubePlayerView(player: youtube)
-                    .id(youtube.sessionGeneration)
-                    .opacity(youtube.hasRenderedVideo && !youtube.embedFailed ? 1 : 0.01)
+                    .opacity((youtube.hasRenderedVideo || youtube.needsUserPlayback) && !youtube.embedFailed ? 1 : 0)
             }
         } else {
             ClipPosterView(clip: clip, isAnimating: player?.isPlaying == true)
@@ -223,20 +318,21 @@ struct ClipVideoView: View {
             return "Check your connection"
         }
         switch code {
-        case 100, 101, 150: return "Not playable in apps · removed from your feed"
+        case 100: return "The source video is no longer available"
+        case 101, 150: return "The source isn’t playing in Jojo right now"
         case PlaybackHealth.neverReadyCode, PlaybackHealth.stalledCode: return "The video didn’t start"
-        default: return "YouTube error \(code)"
+        default: return "The source couldn’t start"
         }
     }
 
     private var embedFailure: some View {
         VStack(spacing: Spacing.m) {
-            Text(networkLimited ? "YouTube is busy on this network" : "Video couldn’t load")
+            Text("Video unavailable")
                 .font(.headline)
                 .foregroundStyle(.white)
                 .multilineTextAlignment(.center)
             Text(networkLimited
-                 ? "Retrying on its own — it’ll start the moment YouTube lets it"
+                 ? "Try again, open the source, or continue to another clip."
                  : onSkip == nil ? embedFailureDetail : "\(embedFailureDetail) · skipping…")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.white.opacity(0.75))
@@ -381,7 +477,7 @@ struct ClipVideoView: View {
                 }
                 .padding(.horizontal, Spacing.s)
             }
-            Scrubber(clip: clip, player: player)
+            Scrubber(clip: clip, player: player, isScrubbing: $isScrubbing)
         }
         .background(
             LinearGradient(colors: [.black.opacity(0.62), .black.opacity(0.8)], startPoint: .top, endPoint: .bottom)
@@ -408,6 +504,54 @@ struct ClipVideoView: View {
     }
 }
 
+/// UIKit arbitrates single, double and sustained touches on the bare native picture.
+private struct VideoSurfaceGestures: UIViewRepresentable {
+    let onTap: () -> Void
+    let onDoubleTap: () -> Void
+    let onHold: (Bool) -> Void
+
+    func makeCoordinator() -> GestureBridge { GestureBridge(self) }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        let bridge = context.coordinator
+        let tap = UITapGestureRecognizer(target: bridge, action: #selector(GestureBridge.tap))
+        let doubleTap = UITapGestureRecognizer(target: bridge, action: #selector(GestureBridge.doubleTap))
+        doubleTap.numberOfTapsRequired = 2
+        let hold = UILongPressGestureRecognizer(target: bridge, action: #selector(GestureBridge.hold(_:)))
+        hold.minimumPressDuration = 0.35
+        hold.allowableMovement = 16
+        tap.require(toFail: doubleTap)
+        tap.require(toFail: hold)
+        doubleTap.require(toFail: hold)
+        view.addGestureRecognizer(tap)
+        view.addGestureRecognizer(doubleTap)
+        view.addGestureRecognizer(hold)
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.callbacks = self
+    }
+
+    final class GestureBridge: NSObject {
+        var callbacks: VideoSurfaceGestures
+
+        init(_ callbacks: VideoSurfaceGestures) { self.callbacks = callbacks }
+
+        @objc func tap() { callbacks.onTap() }
+        @objc func doubleTap() { callbacks.onDoubleTap() }
+
+        @objc func hold(_ recognizer: UILongPressGestureRecognizer) {
+            switch recognizer.state {
+            case .began: callbacks.onHold(true)
+            case .ended, .cancelled: callbacks.onHold(false)
+            default: break
+            }
+        }
+    }
+}
+
 /// Elapsed / total label; isolated so only it re-renders on time changes.
 private struct PlaybackClock: View {
     let clip: Clip
@@ -426,6 +570,7 @@ private struct PlaybackClock: View {
 private struct Scrubber: View {
     let clip: Clip
     let player: (any ClipPlayer)?
+    @Binding var isScrubbing: Bool
     @State private var dragProgress: Double?
 
     var body: some View {
@@ -444,11 +589,13 @@ private struct Scrubber: View {
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
+                        isScrubbing = true
                         dragProgress = min(max(value.location.x / max(proxy.size.width, 1), 0), 1)
                     }
                     .onEnded { _ in
                         if let dragProgress { player?.seek(to: dragProgress * clip.durationSec) }
                         dragProgress = nil
+                        isScrubbing = false
                     }
             )
         }

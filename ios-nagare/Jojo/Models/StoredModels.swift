@@ -29,18 +29,20 @@ final class RemoteClip {
     }
 }
 
-/// A user-created review deck filtered by channel or topic.
+/// A review deck built from a feed filter or an imported list.
 @Model
 final class CustomDeck {
     var name: String = ""
     var filterKind: String = "channel"
     var filterValue: String = ""
     var createdAt: Date = Date()
+    var importedWordKeys: [String]?
 
-    init(name: String, filterKind: String, filterValue: String) {
+    init(name: String, filterKind: String, filterValue: String, importedWordKeys: [String]? = nil) {
         self.name = name
         self.filterKind = filterKind
         self.filterValue = filterValue
+        self.importedWordKeys = importedWordKeys
     }
 }
 
@@ -59,6 +61,10 @@ final class UserProfile {
     var dailyVocabularyGoal: Int = 10
     var streak: Int = 0
     var watchLogData: Data?
+    var savedSentencesData: Data?
+    /// Lookups without a flashcard, including particles. Kept with the local vocabulary profile.
+    var vocabularyEncounterData: Data?
+    var deckReviewBudgetData: Data?
     /// Per-day study time and counts shown by the streak calendar.
     var streakActivityData: Data?
     /// When detailed streak activity began being recorded on this install.
@@ -99,6 +105,7 @@ final class UserProfile {
     var showRomaji: Bool = false
     /// Additive defaults preserve older profiles and their existing subtitle choices.
     var englishVisibility: String = EnglishVisibility.shown.rawValue
+    /// Retained for older stores. Dictionary lookup is always enabled in karaoke.
     var tapWordsEnabled: Bool = true
     /// Acknowledged the one-time karaoke invitation; reset with the local profile.
     var subtitleSetupCompleted: Bool = false
@@ -207,7 +214,6 @@ final class UserProfile {
             romaji: showRomaji,
             english: subtitles.showsEnglish ? (EnglishVisibility(rawValue: englishVisibility) ?? .shown) : .hidden,
             japanese: subtitles.showsJapanese,
-            tapWords: tapWordsEnabled,
             furiganaMode: furiganaMode
         )
     }

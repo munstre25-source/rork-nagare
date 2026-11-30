@@ -1,7 +1,6 @@
 import SwiftUI
 
-/// One-line feed chrome: hanko streak · minutes bar · words caught · wild catches · trophy.
-/// Tapping opens the Today sheet. Replaces the taller DailyGoalBar row on For You.
+/// Compact daily listening and vocabulary progress. Tapping opens the Today sheet.
 struct ProgressStrip: View {
     var dueWords = 0
     var onReview: (() -> Void)?
@@ -15,21 +14,28 @@ struct ProgressStrip: View {
             Haptics.selection()
             showsToday = true
         } label: {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 streakHanko
+                Text("\(Int(app.todayWatchedSeconds / 60))/\(app.profile.dailyGoalMinutes) min")
+                    .foregroundStyle(Color.sakuraPink)
                 minutesBar
-                metric(app.wordsCaughtToday, label: "words")
+                Text(app.wordsCaughtToday == 1 ? "1 word" : "\(app.wordsCaughtToday) words")
+                    .foregroundStyle(.primary)
                 if app.wildCatchCountToday > 0 {
-                    metric(app.wildCatchCountToday, label: "wild", accent: true)
+                    Text("\(app.wildCatchCountToday) wild")
+                        .foregroundStyle(Color.sakuraPink)
                 }
                 Image(systemName: app.isGoalReached ? "trophy.fill" : "trophy")
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(app.isGoalReached ? Color.sakuraPink : .secondary)
                     .scaleEffect(trophyBounce ? 1.25 : 1)
-                    .frame(width: 28, height: 28)
             }
-            .padding(.horizontal, Spacing.l)
-            .padding(.vertical, 6)
+            .font(.caption2.weight(.semibold))
+            .monospacedDigit()
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
+            .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -53,10 +59,13 @@ struct ProgressStrip: View {
     private var streakHanko: some View {
         ZStack {
             Circle()
-                .strokeBorder(Color.sakuraPink.opacity(0.85), lineWidth: 1.6)
-                .frame(width: 28, height: 28)
+                .strokeBorder(Color.sakuraPink.opacity(0.85), lineWidth: 1.2)
+                .frame(width: 20, height: 20)
             Text("\(app.currentStreak)")
-                .font(.caption2.weight(.bold))
+                .font(.system(size: 9, weight: .bold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.65)
+                .frame(maxWidth: 16)
                 .monospacedDigit()
                 .foregroundStyle(Color.sakuraPink)
         }
@@ -64,38 +73,16 @@ struct ProgressStrip: View {
     }
 
     private var minutesBar: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(app.isGoalReached
-                 ? "Goal complete"
-                 : "\(Int(app.todayWatchedSeconds / 60))/\(app.profile.dailyGoalMinutes)m")
-                .font(.caption2.weight(.bold))
-                .monospacedDigit()
-                .foregroundStyle(Color.sakuraPink)
-                .lineLimit(1)
-            GeometryReader { proxy in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.primary.opacity(0.1))
-                    Capsule()
-                        .fill(Color.sakuraBar)
-                        .frame(width: max(4, proxy.size.width * app.goalProgress))
-                }
+        GeometryReader { proxy in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.primary.opacity(0.12))
+                Capsule()
+                    .fill(Color.sakuraBar)
+                    .frame(width: min(proxy.size.width, max(3, proxy.size.width * app.goalProgress)))
             }
-            .frame(height: 3)
         }
-        .frame(maxWidth: 120)
-    }
-
-    private func metric(_ value: Int, label: String, accent: Bool = false) -> some View {
-        VStack(spacing: 0) {
-            Text("\(value)")
-                .font(.caption.weight(.bold))
-                .monospacedDigit()
-                .foregroundStyle(accent ? Color.sakuraPink : .primary)
-            Text(label)
-                .font(.system(size: 9, weight: .semibold))
-                .foregroundStyle(.secondary)
-        }
-        .frame(minWidth: 36)
+        .frame(minWidth: 24)
+        .frame(height: 3)
     }
 
     private var accessibilityValue: String {

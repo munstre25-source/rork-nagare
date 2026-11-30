@@ -20,6 +20,7 @@ import sys
 import urllib.error
 import urllib.request
 from pathlib import Path
+from catalog_word_definitions import enrich_clip
 
 
 def env(name: str) -> str:
@@ -59,7 +60,9 @@ def main() -> int:
     clips = json.loads(args.clips.read_text(encoding="utf-8"))
     if args.limit:
         clips = clips[: args.limit]
+    missing = sum(len(enrich_clip(clip)) for clip in clips)
     print(f"{len(clips)} clips from {args.clips}")
+    print(f"{missing} word meanings need review at ingest")
     if args.dry_run:
         return 0
 

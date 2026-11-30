@@ -13,7 +13,9 @@ struct TapPopupCard: View {
     @Environment(AppModel.self) private var app
     @Environment(WordLookupController.self) private var lookup
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showAllDefinitions: Bool = false
+    @State private var showsWordBreakdown = false
     @State private var badgeBump: Bool = false
     /// Natural height of the scrollable middle, so the card hugs short content and only
     /// scrolls when it exceeds the cap.
@@ -40,6 +42,7 @@ struct TapPopupCard: View {
             .background(cardBackground)
             .onChange(of: lookup.tapPulse) { _, _ in
                 showAllDefinitions = false
+                showsWordBreakdown = false
                 badgeBump = true
                 Task {
                     try? await Task.sleep(for: .milliseconds(180))
@@ -80,7 +83,7 @@ struct TapPopupCard: View {
             ?? explanation.definitions.first
             ?? explanation.jaDefinitions.first
             ?? ""
-        let grammarLine = GrammarFormNotes.line(for: selection.token)
+        let english = explanation.englishDefinitions.first
         let statusLabel: String = {
             if lookup.previewOnly || lookup.deferredSave { return "Preview · not saved" }
             if lookup.occurrenceCount <= 1 { return "New · saved to Vocab" }
@@ -105,6 +108,7 @@ struct TapPopupCard: View {
 
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(explanation.word)
+                            .vocabularyUnderline(app.vocabularyMark(for: selection.token).encounter, light: !onDark)
                             .font(JojoFont.jp(30, bold: true, relativeTo: .title))
                             .foregroundStyle(ink)
                             .lineLimit(1)
@@ -124,13 +128,6 @@ struct TapPopupCard: View {
                         }
                     }
 
-                    if let grammarLine {
-                        Text(grammarLine)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(inkSoft)
-                            .lineLimit(2)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
                 }
                 Spacer(minLength: 0)
                 HStack(spacing: 2) {
@@ -165,11 +162,18 @@ struct TapPopupCard: View {
                             .font(.caption2.weight(.bold))
                             .foregroundStyle(onDark ? Color(hex: "#4ADE80") : Color(hex: "#047857"))
                     }
-                    Text(gloss)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(ink)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(gloss)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if let english, english != gloss {
+                            Text(english)
+                                .font(.subheadline)
+                                .foregroundStyle(ink)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
@@ -178,6 +182,7 @@ struct TapPopupCard: View {
             } else {
                 missingDefinitionStatus
             }
+            if english == nil { englishLookupStatus }
 
             if lookup.deferredSave {
                 Button {
@@ -199,11 +204,9 @@ struct TapPopupCard: View {
                 if lookup.tab != .dictionary {
                     detailReturnRow
                 }
-                pitchChip(for: selection.token)
-                conjugationStrip(for: selection.token)
                 switch lookup.tab {
                 case .dictionary:
-                    compactDictionaryTab(explanation, primaryGloss: gloss)
+                    compactDictionaryTab(selection: selection, explanation: explanation, primaryGloss: gloss)
                 case .ai:
                     aiTab(selection: selection, explanation: explanation)
                 case .flashcard:
@@ -278,9 +281,24 @@ struct TapPopupCard: View {
         }
     }
 
+    @ViewBuilder
     private var cardBackground: some View {
+        if compact {
+            RoundedRectangle(cornerRadius: Radius.sheet, style: .continuous)
+                .fill(onDark ? Color(hex: "#282828") : LearningInk.dictionaryPlate)
+                .overlay {
+                    RoundedRectangle(cornerRadius: Radius.sheet, style: .continuous)
+                        .strokeBorder(onDark ? Color(hex: "#383838") : Color.cardStroke)
+                }
+                .shadow(color: .black.opacity(0.22), radius: 10, y: 6)
+        } else {
+            expandedCardBackground
+        }
+    }
+
+    private var expandedCardBackground: some View {
         RoundedRectangle(cornerRadius: Radius.sheet, style: .continuous)
-            .fill(onDark && compact ? Color.black : LearningInk.dictionaryPlate)
+            .fill(LearningInk.dictionaryPlate)
             .shadow(
                 color: LearningInk.selected.opacity(0.35 * app.profile.glow.intensity),
                 radius: 8 + app.profile.glow.radius * 0.6,
@@ -346,6 +364,7 @@ struct TapPopupCard: View {
                 }
                 HStack(alignment: .firstTextBaseline, spacing: Spacing.s) {
                     Text(explanation.word)
+                        .vocabularyUnderline(app.vocabularyMark(for: selection.token).encounter, light: !onDark)
                         .font(JojoFont.jp(38, bold: true, relativeTo: .largeTitle))
                         .foregroundStyle(LearningInk.dictionaryWord)
                         .lineLimit(1)
@@ -514,7 +533,7 @@ struct TapPopupCard: View {
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
                 .background(chip, in: Capsule())
-                .accessibilityLabel(PitchAccent.label(accent, moraCount: JapaneseText.hiragana(reading).count))
+                .accessibilityLabel(PitchAccent.label(accent, moraCount: PitchAccent.morae(reading).count))
         }
     }
 
@@ -677,6 +696,16 @@ struct TapPopupCard: View {
         let visible = showAllDefinitions ? defs : capped
         return VStack(alignment: .leading, spacing: Spacing.s) {
             if defs.isEmpty { missingDefinitionStatus }
+            if let english = explanation.englishDefinitions.first {
+                if !visible.contains(english) {
+                    Text(english)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                englishLookupStatus
+            }
             ForEach(Array(visible.enumerated()), id: \.offset) { index, definition in
                 DefinitionRow(number: index + 1, tag: explanation.pos, text: definition, dark: onDark)
             }
@@ -710,22 +739,67 @@ struct TapPopupCard: View {
         }
     }
 
-    private func compactDictionaryTab(_ explanation: WordExplanation, primaryGloss: String) -> some View {
+    private var englishLookupStatus: some View {
+        Text(lookup.isLoadingMeaning ? "Looking up the English meaning…" : "English meaning unavailable")
+            .font(.footnote)
+            .foregroundStyle(inkSoft)
+    }
+
+    private func compactDictionaryTab(selection: WordLookupController.Selection, explanation: WordExplanation, primaryGloss: String) -> some View {
         let otherDefinitions = explanation.displayDefinitions(mode: app.profile.dictionary)
             .filter { $0.compare(primaryGloss, options: [.caseInsensitive, .diacriticInsensitive]) != .orderedSame }
         return VStack(alignment: .leading, spacing: Spacing.s) {
-            if !otherDefinitions.isEmpty {
-                Text("Other meanings")
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(inkSoft)
-                    .textCase(.uppercase)
-                ForEach(Array(otherDefinitions.prefix(2).enumerated()), id: \.offset) { index, definition in
-                    DefinitionRow(number: index + 2, tag: explanation.pos, text: definition, dark: onDark)
+            if !selection.sentence.isEmpty {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("In this video")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(inkSoft)
+                    dictionarySentence(selection, size: 16)
+                    if !selection.translation.isEmpty {
+                        Text(selection.translation)
+                            .font(.footnote)
+                            .foregroundStyle(inkSoft)
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(10)
+                .background(onDark ? Color(hex: "#1E1E1E") : Color.fieldFill, in: RoundedRectangle(cornerRadius: 10))
             }
-            if lookup.context != nil || lookup.isLoadingContext {
-                sentenceMeaning(fallbackGloss: primaryGloss)
+            DisclosureGroup("Word breakdown & grammar", isExpanded: $showsWordBreakdown.animation(
+                reduceMotion ? nil : .easeInOut(duration: 0.22)
+            )) {
+                VStack(alignment: .leading, spacing: 9) {
+                    let token = selection.token
+                    if token.dictionaryForm != token.surface {
+                        LabeledContent("Dictionary form", value: token.dictionaryForm)
+                    }
+                    if let grammar = GrammarFormNotes.line(for: token) {
+                        Text(grammar).font(.footnote)
+                    }
+                    let ruby = token.rubySegments.compactMap { part in
+                        part.reading.map { "\(part.text) (\($0))" }
+                    }
+                    if !ruby.isEmpty {
+                        LabeledContent("Kanji readings", value: ruby.joined(separator: " · "))
+                    }
+                    pitchChip(for: token)
+                    conjugationStrip(for: token)
+                    if !otherDefinitions.isEmpty {
+                        Text("Other meanings")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(inkSoft)
+                        ForEach(Array(otherDefinitions.prefix(2).enumerated()), id: \.offset) { index, definition in
+                            DefinitionRow(number: index + 2, tag: explanation.pos, text: definition, dark: onDark)
+                        }
+                    }
+                    if lookup.context != nil || lookup.isLoadingContext {
+                        sentenceMeaning(fallbackGloss: primaryGloss)
+                    }
+                }
+                .font(.subheadline)
+                .padding(.vertical, 8)
             }
+            .font(.subheadline.weight(.semibold))
         }
     }
 
@@ -767,7 +841,7 @@ struct TapPopupCard: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(Color.jojoOrange)
                 .textCase(.uppercase)
-            HighlightedSentence(sentence: selection.sentence, target: selection.token.surface, size: 17, baseColor: ink)
+            dictionarySentence(selection, size: 17)
             Text(selection.translation)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(ink)
@@ -781,6 +855,16 @@ struct TapPopupCard: View {
         .padding(Spacing.m)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.definitionTints[0], in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    @ViewBuilder
+    private func dictionarySentence(_ selection: WordLookupController.Selection, size: CGFloat) -> some View {
+        if let line = selection.clip.lines[safe: selection.lineIndex] {
+            VocabularySentenceText(tokens: line.tokens, size: size, baseColor: ink,
+                                   emphasizedIndex: selection.tokenIndex)
+        } else {
+            HighlightedSentence(sentence: selection.sentence, target: selection.token.surface, size: size, baseColor: ink)
+        }
     }
 
     @ViewBuilder

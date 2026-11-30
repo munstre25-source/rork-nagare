@@ -20,7 +20,7 @@ struct FlowLayout: Layout {
                 subviews[item.index].place(
                     at: CGPoint(x: bounds.minX + item.x, y: bounds.minY + row.y),
                     anchor: .topLeading,
-                    proposal: ProposedViewSize(item.size)
+                    proposal: item.proposal
                 )
             }
         }
@@ -29,7 +29,7 @@ struct FlowLayout: Layout {
     private struct Item {
         let index: Int
         let x: CGFloat
-        let size: CGSize
+        let proposal: ProposedViewSize
     }
 
     private struct Row {
@@ -44,9 +44,11 @@ struct FlowLayout: Layout {
         var current = Row(y: 0)
         var x: CGFloat = 0
         for index in subviews.indices {
-            var size = subviews[index].sizeThatFits(.unspecified)
+            var itemProposal = ProposedViewSize.unspecified
+            var size = subviews[index].sizeThatFits(itemProposal)
             if maxWidth.isFinite, size.width > maxWidth {
-                size = subviews[index].sizeThatFits(ProposedViewSize(width: maxWidth, height: nil))
+                itemProposal = ProposedViewSize(width: maxWidth, height: nil)
+                size = subviews[index].sizeThatFits(itemProposal)
                 size.width = min(size.width, maxWidth)
             }
             if x > 0, x + size.width > maxWidth {
@@ -54,7 +56,9 @@ struct FlowLayout: Layout {
                 current = Row(y: current.y + current.height + lineSpacing)
                 x = 0
             }
-            current.items.append(Item(index: index, x: x, size: size))
+            // Keep the measurement proposal when placing a word. Re-proposing the
+            // returned size can squeeze text inside a word-and-punctuation group.
+            current.items.append(Item(index: index, x: x, proposal: itemProposal))
             current.height = max(current.height, size.height)
             current.width = x + size.width
             x += size.width + spacing

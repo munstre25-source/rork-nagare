@@ -66,12 +66,13 @@ transcript quality and word alignment each require their own verification.
 
 ## Daily local queue
 
-`daily_local_catalog.py` runs the existing local models and drains the eligible queue by default. It sends reviewed lessons in batches of five, stopping at the YouTube quota. Use `--limit` to cap a run. It keeps incomplete work
+`daily_local_catalog.py` runs the existing local models and drains the eligible queue by default. It sends reviewed lessons in batches of 20, stopping at the YouTube quota. Use `--limit 100` to cap a daily run at 100 items per stage. It keeps incomplete work
 in a local state directory. Each run records unpublished candidates in `source-queue.json`, including those awaiting authorized audio. An empty intake does not trigger downloads or publication.
 
 ```bash
 /path/to/local-venv/bin/python Tools/daily_local_catalog.py \
-  --state "$HOME/.local/state/jojo-catalog" --publish-reviewed --use-existing-vault
+  --state "$HOME/.local/state/jojo-catalog" --publish-reviewed --limit 100 --device cuda \
+  --model-directory /path/to/models --use-existing-vault
 ```
 
 To prepare drafts from the cached candidate inventory without creator media files,
@@ -87,10 +88,9 @@ in `state/reviews.json` and rerun with `--publish-reviewed --use-existing-vault`
 The installed NVIDIA CUDA libraries may need to be on `LD_LIBRARY_PATH` for
 GPU runs; the CPU option does not need them.
 
-The default report now contains 1,000 balanced candidates from the saved
-expanded archive, spanning 79 verified channels and nine categories, including
-newly verified podcast and kids sources. Rebuild
-it with `Tools/build_archive_queue.py` when fresh archive checkpoints are
+The default report contains 1,679 candidates from the expanded archive,
+spanning 75 verified channels across seven reviewed categories. Rebuild it
+with `Tools/build_archive_queue.py` when fresh archive checkpoints are
 available. That command reads cached metadata, the resolved source category
 list, and explicitly categorized draft batches. It skips channels without a
 reviewed category; it does not infer one from a title. The queue still requires

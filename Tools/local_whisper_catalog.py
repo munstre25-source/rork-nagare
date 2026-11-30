@@ -110,15 +110,38 @@ class LocalWhisperProcessor:
         # Native ASR word times provide coarse search windows only. Final word
         # intervals are always re-predicted by raw attention/DTW below.
         segments,info=self.asr.transcribe(audio,beam_size=5,condition_on_previous_text=False,temperature=0,word_timestamps=True,vad_filter=True)
-        heard=[]
+        # Whisper's Japanese "words" can be individual characters, and its
+        # segment boundaries can fall inside a lexical word. Use the complete
+        # recognized text to find dictionary-token boundaries before grouping
+        # the original ASR search windows. Final timing is still raw DTW.
+        words=[]
         for segment in segments:
-            group=[]
-            for word in segment.words or []:
-                group.append(word)
-                if word.end-group[0].start>=6 or sum(len(w.word) for w in group)>=50 or (word.word.rstrip().endswith(("。","!","?","！","？")) and word.end-group[0].start>=1):
-                    heard.append(dict(start=group[0].start,end=group[-1].end,text="".join(w.word for w in group),avgLogProbability=segment.avg_logprob,noSpeechProbability=segment.no_speech_prob));group=[]
-            if group:heard.append(dict(start=group[0].start,end=group[-1].end,text="".join(w.word for w in group),avgLogProbability=segment.avg_logprob,noSpeechProbability=segment.no_speech_prob))
-        return {"language":info.language,"languageProbability":info.language_probability,"segmentation":"native-asr-coarse-windows-v1","segments":heard}
+            words.extend((word,segment.avg_logprob,segment.no_speech_prob) for word in segment.words or [])
+        compact=lambda value:re.sub(r"\s+","",value)
+        text="".join(word.word for word,_,_ in words)
+        token_text=[compact(token["surface"]) for token in self.dictionary_module.tokenize(text,self.dictionary)]
+        safe=set();offset=0
+        if "".join(token_text)==compact(text):
+            for surface in token_text:
+                offset+=len(surface);safe.add(offset)
+        else:
+            # Retain sentence boundaries when tokenization cannot reproduce
+            # the recognizer text, rather than inventing a lexical boundary.
+            offset=0
+            for word,_,_ in words:
+                offset+=len(compact(word.word))
+                if word.word.rstrip().endswith(("。","!","?","！","？")):safe.add(offset)
+        heard=[];group=[];offset=0;characters=0
+        def append_group():
+            heard.append(dict(start=group[0][0].start,end=group[-1][0].end,text="".join(w.word for w,_,_ in group),avgLogProbability=min(logp for _,logp,_ in group),noSpeechProbability=max(prob for _,_,prob in group)))
+        for item in words:
+            word=item[0];group.append(item);size=len(compact(word.word));offset+=size;characters+=size
+            elapsed=word.end-group[0][0].start
+            sentence=word.word.rstrip().endswith(("。","!","?","！","？"))
+            if offset in safe and (elapsed>=6 or characters>=50 or (sentence and elapsed>=1)):
+                append_group();group=[];characters=0
+        if group:append_group()
+        return {"language":info.language,"languageProbability":info.language_probability,"segmentation":"native-asr-lexical-windows-v2","segments":heard}
 
     def salvage_excerpt(self,video,info,audio,source_start,heard):
         """Choose a contiguous real-audio region; never fill a missing word interval."""

@@ -7,6 +7,8 @@ struct ClipPlayerScreen: View {
     var startLine: Int?
     var loopLine: Bool = false
 
+    @Environment(AppModel.self) private var app
+
     private var playlist: [Clip] {
         var list = queue
         if !list.contains(where: { $0.id == clip.id }) {
@@ -16,11 +18,14 @@ struct ClipPlayerScreen: View {
     }
 
     var body: some View {
-        if playlist.count > 1 {
-            ClipQueueScreen(clips: playlist, startId: clip.id, startLine: startLine, loopLine: loopLine)
-        } else {
-            ImmersivePlayerScreen(clip: clip, startLine: startLine, loopLine: loopLine)
+        Group {
+            if playlist.count > 1 {
+                ClipQueueScreen(clips: playlist, startId: clip.id, startLine: startLine, loopLine: loopLine)
+            } else {
+                ImmersivePlayerScreen(clip: clip, startLine: startLine, loopLine: loopLine)
+            }
         }
+        .preferredColorScheme(app.profile.scheme.colorScheme)
     }
 }
 
@@ -39,6 +44,7 @@ struct ClipQueueScreen: View {
 
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var coordinator = PlaybackCoordinator()
     @State private var lookup = WordLookupController()
     @State private var currentId: String?
@@ -47,6 +53,7 @@ struct ClipQueueScreen: View {
     @State private var theaterOptionsPresented = false
     @State private var infoClip: Clip?
     @State private var appliedStart: Bool = false
+    private var currentClip: Clip? { clips.first { $0.id == (currentId ?? startId) } }
 
     init(
         clips: [Clip],
@@ -69,63 +76,7 @@ struct ClipQueueScreen: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            if !videoExpanded || showsTheaterControls {
-                // ULTIMATE Explore chrome: back + title + flag.
-                HStack(spacing: 10) {
-                    Button {
-                        dismiss()
-                    } label: {
-                        Image(systemName: "chevron.left")
-                            .font(.system(size: 17, weight: .bold))
-                            .foregroundStyle(.primary)
-                            .frame(width: 40, height: 40)
-                            .background(Color.fieldFill, in: Circle())
-                    }
-                    .accessibilityLabel("Back")
-
-                    if videoExpanded {
-                        Button {
-                            Haptics.selection()
-                            videoExpanded = false
-                        } label: {
-                            Label {
-                                Text("Normal size")
-                            } icon: {
-                                VideoSizeGlyph(expanded: true, size: 18)
-                            }
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(.primary)
-                                .padding(.horizontal, 10)
-                                .frame(minHeight: 40)
-                                .background(Color.fieldFill, in: Capsule())
-                        }
-                    } else {
-                        Text("Explore")
-                            .font(.headline.weight(.semibold))
-                            .foregroundStyle(.primary)
-                    }
-
-                    Spacer(minLength: 0)
-
-                    if !videoExpanded {
-                        Button {
-                            if let id = currentId, let clip = clips.first(where: { $0.id == id }) {
-                                infoClip = clip
-                            }
-                        } label: {
-                            Image(systemName: "flag")
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                                .frame(width: 40, height: 40)
-                        }
-                        .accessibilityLabel("Report clip")
-                    }
-                }
-                .padding(.leading, Spacing.m)
-                .padding(.trailing, Spacing.m)
-                .padding(.top, Spacing.s)
-            }
+        ZStack(alignment: .top) {
             ClipPager(
                 ids: clips.map(\.id),
                 currentId: $currentId,
@@ -137,26 +88,33 @@ struct ClipQueueScreen: View {
                                     showsChannelRow: false,
                                     immersiveFeed: true,
                                     videoExpanded: videoExpanded,
-                                    showsTheaterControls: showsTheaterControls,
                                     onTheaterPresentationChange: { theaterOptionsPresented = $0 },
                                     onToggleVideoSize: {
                                         Haptics.selection()
-                                        var transaction = Transaction()
-                                        transaction.disablesAnimations = true
-                                        withTransaction(transaction) { videoExpanded.toggle() }
+                                        withAnimation(reduceMotion ? nil : Motion.immersionResize) { videoExpanded.toggle() }
                                     },
                                     onActivate: { show(clip.id) },
-                                    onInfo: { infoClip = clip }
+                                    onInfo: { infoClip = clip },
+                                    topInset: clipTopInset(clip)
                                 )
-                                .background(Color.watchBackground)
                 } else {
-                    Color.watchBackground
+                    Color.immersionSurface
                 }
             }
-            .background(Color.watchBackground)
+            .background(Color.immersionSurface)
 
+            if !videoExpanded {
+                ExplorePlayerNavigation(onPortrait: currentClip?.isPortraitVideo == true) {
+                    dismiss()
+                } onReport: {
+                    infoClip = currentClip
+                }
+            } else if showsTheaterControls {
+                maximizedNavigation
+            }
         }
-        .background(Color.watchBackground.ignoresSafeArea())
+        .background((videoExpanded && currentClip?.isPortraitVideo == true ? Color.watchBackground : Color.immersionSurface)
+            .ignoresSafeArea())
         .environment(coordinator)
         .environment(lookup)
         .modifier(TheaterChromeModifier(
@@ -190,6 +148,44 @@ struct ClipQueueScreen: View {
         .sheet(item: $infoClip) { clip in
             ClipInfoSheet(clip: clip)
         }
+    }
+
+    private func clipTopInset(_ clip: Clip) -> CGFloat {
+        if videoExpanded { return clip.isPortraitVideo && showsTheaterControls ? 48 : 0 }
+        return clip.isPortraitVideo ? 0 : 48
+    }
+
+    private var maximizedNavigation: some View {
+        HStack(spacing: 10) {
+            Button {
+                dismiss()
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(.primary)
+                    .frame(width: 40, height: 40)
+                    .background(Color.fieldFill, in: Circle())
+            }
+            .accessibilityLabel("Back")
+            Button {
+                Haptics.selection()
+                withAnimation(reduceMotion ? nil : Motion.immersionResize) { videoExpanded = false }
+            } label: {
+                Label {
+                    Text("Normal size")
+                } icon: {
+                    VideoSizeGlyph(expanded: true, size: 18)
+                }
+                .font(.caption.weight(.bold))
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 10)
+                .frame(minHeight: 40)
+                .background(Color.fieldFill, in: Capsule())
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, Spacing.m)
+        .padding(.top, Spacing.s)
     }
 
     private func show(_ id: String) {

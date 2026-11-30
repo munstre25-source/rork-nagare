@@ -4,6 +4,7 @@ import SwiftUI
 struct KanjiWallCard: View {
     let progress: KanjiWallProgress
     @State private var expanded = false
+    @State private var selectedKanji: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -46,16 +47,22 @@ struct KanjiWallCard: View {
             if expanded {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 8), spacing: 4) {
                     ForEach(Array(KanjiWallProgress.joyoSeed.enumerated()), id: \.offset) { _, kanji in
-                        Text(String(kanji))
-                            .font(JojoFont.jp(16, bold: true, relativeTo: .callout))
-                            .foregroundStyle(progress.collected.contains(kanji) ? LearningInk.japanese : Color.secondary.opacity(0.35))
-                            .frame(maxWidth: .infinity, minHeight: 28)
-                            .background(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .fill(progress.collected.contains(kanji)
-                                          ? Color.studyAccent.opacity(0.12)
-                                          : Color.clear)
-                            )
+                        Button {
+                            selectedKanji = String(kanji)
+                        } label: {
+                            Text(String(kanji))
+                                .font(JojoFont.jp(16, bold: true, relativeTo: .callout))
+                                .foregroundStyle(progress.collected.contains(kanji) ? LearningInk.japanese : Color.secondary)
+                                .frame(maxWidth: .infinity, minHeight: 36)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .fill(progress.collected.contains(kanji)
+                                              ? Color.studyAccent.opacity(0.12)
+                                              : Color.clear)
+                                )
+                                .contentShape(Rectangle())
+                        }
+                            .buttonStyle(.plain)
                             .accessibilityLabel(
                                 progress.collected.contains(kanji)
                                     ? "\(kanji), collected"
@@ -68,5 +75,8 @@ struct KanjiWallCard: View {
         }
         .padding(14)
         .cardStyle()
+        .sheet(isPresented: Binding(get: { selectedKanji != nil }, set: { if !$0 { selectedKanji = nil } })) {
+            if let selectedKanji { KanjiExamplesSheet(character: selectedKanji) }
+        }
     }
 }

@@ -39,6 +39,7 @@ struct SearchView: View {
     var initialQuery: String = ""
     var initialScope: SearchScope = .all
     var embedded: Bool = false
+    var includesClipMetadata = false
 
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
@@ -506,7 +507,17 @@ struct SearchView: View {
     }
 
     private var sentenceHits: [SearchHit] {
-        SearchMatcher.search(query, in: app.studyLibrary)
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matches = SearchMatcher.search(text, in: app.studyLibrary)
+        guard includesClipMetadata, !text.isEmpty else { return matches }
+        let matchedClips = Set(matches.map(\.clip.id))
+        let metadataMatches = app.studyLibrary.lazy.filter {
+            guard !matchedClips.contains($0.id), !$0.lines.isEmpty else { return false }
+            return [$0.title, $0.channelName, $0.categoryKind.displayName].contains {
+                $0.localizedStandardContains(text)
+            }
+        }.prefix(24).map { SearchHit(clip: $0, lineIndex: 0) }
+        return matches + metadataMatches
     }
 
     private var collectedWords: [WordSearchHit] {

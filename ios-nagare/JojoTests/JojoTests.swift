@@ -8,6 +8,8 @@ import Testing
 import SwiftData
 @testable import Jojo
 
+private final class StudyFixtureBundle: NSObject {}
+
 @MainActor
 struct JojoTests {
 
@@ -23,7 +25,7 @@ struct JojoTests {
         #expect(TourStep(rawValue: 5) == .returnTomorrow)
         #expect(TourStep.allCases == [
             .discover, .watch, .understand, .learn, .practice,
-            .explore, .library, .profile, .settings, .returnTomorrow,
+            .explore, .library, .profile, .settings, .studyTools, .returnTomorrow,
         ])
 
         var state = GuidanceState()
@@ -39,6 +41,60 @@ struct JojoTests {
     @Test func savedWordKeyJoinsSurfaceAndReading() {
         #expect(SavedWord.makeKey(surface: "食べる", reading: "たべる") == "食べる|たべる")
         #expect(SavedWord.makeKey(surface: "は", reading: "") == "は|")
+    }
+
+    @Test func vocabularyImportsPreserveQuotedCSVAndExistingReviewState() throws {
+        let rows = try VocabularyImport.words(from: """
+        Word,Reading,Definition
+        食べる,たべる,"to eat, have a meal"
+        食べる,たべる,duplicate
+        見る,みる,to see
+        """, csv: true)
+        #expect(rows.count == 2)
+        #expect(rows.first?.meaning == "to eat, have a meal")
+        let app = try makeApp()
+        let first = try app.importReviewDeck(rows, named: "From CSV")
+        let second = try app.importReviewDeck(rows, named: "Another deck")
+        #expect(first.added == 2)
+        #expect(second.added == 0)
+        #expect(second.existing == 2)
+        let decks = try app.context.fetch(FetchDescriptor<CustomDeck>())
+        #expect(decks.count == 2)
+        #expect(decks.allSatisfy { $0.importedWordKeys?.count == 2 })
+    }
+
+    @Test func importsModernAndLegacyAnkiDecks() throws {
+        let bundle = Bundle(for: StudyFixtureBundle.self)
+        for name in ["VocabularyLegacy", "VocabularyModern"] {
+            let url = try #require(bundle.url(forResource: name, withExtension: "apkg"))
+            let rows = try VocabularyImport.load(url)
+            #expect(rows.map(\.surface) == ["食べる", "見る"])
+            #expect(rows.map(\.reading) == ["たべる", "みる"])
+            #expect(rows.map(\.meaning) == ["to eat", "to see"])
+        }
+    }
+
+    @Test func reviewLimitResetsEachDayAndCountsOnlyItsDeck() throws {
+        let app = try makeApp()
+        _ = try app.importReviewDeck([.init(surface: "見る", reading: "みる")], named: "Review")
+        let words = try app.context.fetch(FetchDescriptor<SavedWord>())
+        let word = try #require(words.first { $0.surface == "見る" })
+        app.setDeckCardLimit(1, for: "first")
+        #expect(app.answer(word, good: true, deckID: "first"))
+        #expect(!app.answer(word, good: true, deckID: "first"))
+        #expect(app.deckCardsRemaining("first") == 0)
+        #expect(app.deckCardsRemaining("first", at: Date().addingTimeInterval(48 * 3600)) == 1)
+        #expect(app.answer(word, good: true, deckID: "other"))
+    }
+
+    @Test func offlineStudyDataHasKanjiKanaAndReadingSpecificPitch() throws {
+        let kanji = try #require(StudyReference.glyph("日"))
+        #expect(kanji.strokes.count == 4)
+        #expect(kanji.onReadings.contains("ニチ"))
+        #expect(StudyReference.glyph("あ")?.strokes.count == 3)
+        #expect(StudyReference.glyph("ア")?.strokes.count == 2)
+        #expect(StudyReference.accents(word: "橋", readings: ["はし"]).contains { $0.drop == 2 })
+        #expect(PitchAccent.morae("きょう") == ["きょ", "う"])
     }
 
     @Test func feedMirrorsTheClipsTheyStayWith() throws {
@@ -119,7 +175,6 @@ struct JojoTests {
             app.setLearningMode(mode)
             #expect(app.profile.subtitleDisplay == mode.display)
             #expect(app.profile.subtitleDisplay.learningMode == mode)
-            #expect(app.profile.tapWordsEnabled)
             #expect(app.forYouClips == clips)
             #expect(app.profile.readingLevel == level)
         }
@@ -133,8 +188,6 @@ struct JojoTests {
         #expect(app.profile.subtitleDisplay.english == .onTap)
         app.setShowRomaji(true)
         #expect(app.profile.subtitleDisplay.learningMode == nil)
-        app.setTapWordsEnabled(false)
-        #expect(!app.profile.subtitleDisplay.tapWords)
         app.setEnglishVisibility(.hidden)
         #expect(app.profile.subtitles == .japanese)
         app.setSubtitleMode(.english)
@@ -470,30 +523,24 @@ struct JojoTests {
         }
     }
 
-    @Test func shortsFeedPlacesPlaybackFooterAfterALowerUnclippedKaraokeWell() {
+    @Test func shortsFeedReservesReadableKaraokeBelowTheVideo() {
         for size in [CGSize(width: 393, height: 650), CGSize(width: 430, height: 800)] {
             let layout = ShortsFeedGeometry.make(
                 in: size,
-                preferredCaptionHeight: 320,
+                preferredCaptionHeight: 174,
                 captionsVisible: true,
                 focused: false
             )
             #expect(layout.videoHeight > 0)
-            #expect(layout.karaokeHeight >= 220)
+            #expect(layout.karaokeHeight >= 174)
             #expect(layout.videoHeight > layout.karaokeHeight)
             #expect(layout.karaokeHeight <= size.height * 0.45)
             #expect(layout.footerHeight > 0)
             #expect(abs(layout.videoHeight + layout.karaokeHeight + layout.footerHeight - size.height) < 0.01)
 
-            let previousLowerArea = min(
-                max(layout.footerHeight + 200, size.height * 0.45, 320),
-                size.height * 0.53
-            )
-            #expect(abs(layout.videoHeight - (size.height - previousLowerArea + 16)) < 0.01)
-
             let hidden = ShortsFeedGeometry.make(
                 in: size,
-                preferredCaptionHeight: 320,
+                preferredCaptionHeight: 174,
                 captionsVisible: false,
                 focused: false
             )
@@ -503,13 +550,56 @@ struct JojoTests {
 
             let focused = ShortsFeedGeometry.make(
                 in: size,
-                preferredCaptionHeight: 320,
+                preferredCaptionHeight: 174,
                 captionsVisible: true,
-                focused: true
+                focused: true,
+                footerHeight: 34
             )
             #expect(focused.karaokeHeight == 0)
             #expect(abs(focused.videoHeight + focused.footerHeight - size.height) < 0.01)
         }
+    }
+
+    @Test func allClipCategoriesStartAtNormalPlaybackSpeed() {
+        for category in ClipCategory.allCases {
+            let defaults = PlaybackDefaults.profile(for: category)
+            #expect(defaults.rate == 1)
+            #expect(defaults.preferLineLoop == (category == .anime || category == .kids))
+        }
+    }
+
+    @Test func defaultPortraitMediaLeavesTheRailOutsideTheEmbed() {
+        let resting = ShortsFeedGeometry.mediaWidth(in: CGSize(width: 393, height: 400),
+                                                   aspect: 9 / 16, railInset: 48)
+        #expect(resting == 225)
+        #expect((393 - resting) / 2 >= 48)
+
+        let narrow = ShortsFeedGeometry.mediaWidth(in: CGSize(width: 320, height: 280),
+                                                  aspect: 9 / 16, railInset: 48)
+        #expect(narrow >= 200)
+        #expect((320 - narrow) / 2 >= 48)
+    }
+
+    @Test func collapsedPortraitHeaderHandsItsHeightToTheVideo() {
+        let screen: CGFloat = 759
+        let expanded = ShortsFeedGeometry.make(in: CGSize(width: 393, height: 625),
+                                               preferredCaptionHeight: 174, captionsVisible: true,
+                                               focused: false, screenHeight: screen)
+        let collapsed = ShortsFeedGeometry.make(in: CGSize(width: 393, height: 651),
+                                                preferredCaptionHeight: 174, captionsVisible: true,
+                                                focused: false, screenHeight: screen)
+        #expect(collapsed.videoHeight - expanded.videoHeight == 26)
+        #expect(collapsed.karaokeHeight == expanded.karaokeHeight)
+        #expect(collapsed.videoHeight / screen <= 0.67)
+    }
+
+    @Test func legacySubtitleSizesMapToTheThreePortraitPresets() {
+        #expect(KaraokeSizePreset(storedValue: 0) == .small)
+        #expect(KaraokeSizePreset(storedValue: 1) == .medium)
+        for value in [2.0, 3.0, 4.0] {
+            #expect(KaraokeSizePreset(storedValue: value) == .large)
+        }
+        #expect(KaraokeSizePreset(storedValue: .nan) == .medium)
     }
 
     @Test func allFeedPagersSnapToOneCompleteViewport() {
@@ -581,8 +671,22 @@ struct JojoTests {
         // With no explicit choice, closing a popup restores prior playback.
         coordinator.togglePlayback(for: clip)
         coordinator.pauseForPopup()
+        coordinator.pauseForPopup()
         coordinator.resumeAfterPopupIfNeeded()
         #expect(coordinator.playbackRequested(for: clip))
+
+        coordinator.pauseForPopup()
+        coordinator.pause()
+        coordinator.resumeAfterPopupIfNeeded()
+        #expect(!coordinator.playbackRequested(for: clip))
+
+        coordinator.togglePlayback(for: clip)
+        coordinator.pauseForPopup()
+        var nextClip = clip
+        nextClip.id = "next-playback-intent-test"
+        coordinator.activate(nextClip, autoplay: false)
+        coordinator.resumeAfterPopupIfNeeded()
+        #expect(!coordinator.playbackRequested(for: nextClip))
     }
 
     @Test func feedPageReanchorWaitsPastChromeAnimation() {
@@ -689,6 +793,54 @@ struct JojoTests {
         }
     }
 
+    @Test func vocabularyEncounterPersistsAcrossClipsAndConjugationsWithoutMasteringTheWord() throws {
+        let app = try makeApp()
+        let first = try #require(app.clips.first)
+        let second = try #require(app.clips.dropFirst().first)
+        let inflected = Token(surface: "食べました", reading: "たべました", romaji: "tabemashita",
+                              start: 0, end: 1, pos: "verb")
+        let lemma = Token(surface: "食べる", reading: "タベル", romaji: "taberu", start: 0, end: 1, pos: "verb")
+        let mark = app.vocabularyMark(for: lemma)
+        #expect(mark.encounter == .unencountered)
+
+        let lookup = WordLookupController()
+        lookup.offlineOnly = true
+        lookup.select(token: inflected, tokenIndex: 0, lineIndex: 0, clip: first, app: app)
+        #expect(app.vocabularyMark(for: inflected) === mark)
+        #expect(mark.encounter == .encountered)
+        lookup.dismiss()
+        #expect(mark.encounter == .encountered)
+
+        let reopened = AppModel(container: app.container, purchases: PurchaseManager())
+        #expect(reopened.vocabularyMark(for: lemma).encounter == .encountered)
+        lookup.select(token: lemma, tokenIndex: 0, lineIndex: 0, clip: second, app: reopened)
+        let words = try reopened.context.fetch(FetchDescriptor<SavedWord>())
+        #expect(words.count == 1)
+        #expect(words.first?.occurrenceCount == 2)
+        #expect(words.first?.state == .new)
+        reopened.paint(token: lemma, explanation: nil, clip: second, lineIndex: 0, mark: .learning)
+        #expect(reopened.vocabularyMark(for: inflected).encounter == .learning)
+        reopened.paint(token: lemma, explanation: nil, clip: second, lineIndex: 0, mark: .known)
+        #expect(reopened.vocabularyMark(for: inflected).encounter == .mastered)
+    }
+
+    @Test func deferredVocabularyEncounterPersistsWithoutCreatingAReviewCard() throws {
+        let app = try makeApp()
+        let clip = try #require(app.clips.first)
+        let token = Token(surface: "に", romaji: "ni", start: 0, end: 1, pos: "particle")
+        let lookup = WordLookupController()
+        lookup.offlineOnly = true
+        lookup.select(token: token, tokenIndex: 0, lineIndex: 0, clip: clip, app: app)
+        #expect(lookup.deferredSave)
+        #expect(app.vocabularyMark(for: token).encounter == .encountered)
+        lookup.dismiss()
+
+        let reopened = AppModel(container: app.container, purchases: PurchaseManager())
+        #expect(reopened.vocabularyMark(for: token).encounter == .encountered)
+        #expect(reopened.wordState(for: token) == nil)
+        #expect(try reopened.context.fetch(FetchDescriptor<SavedWord>()).isEmpty)
+    }
+
     @Test func offlineDictionaryNormalizesWidthAndDoesNotGuessAmbiguousForms() throws {
         let noun = DictionaryEntry(surface: "テスト", readings: ["てすと"], romaji: "tesuto", pos: "noun", definitions: ["test"])
         let first = DictionaryEntry(surface: "試う", readings: [], romaji: "", pos: "verb", definitions: ["first test meaning"])
@@ -722,6 +874,60 @@ struct JojoTests {
         #expect(!outcome.explanation.hasMeaning)
         #expect(outcome.explanation.source == .fallback)
         #expect(outcome.explanation.definitions.isEmpty)
+    }
+
+    @Test func japaneseOnlyTokensAlsoResolveTheirEnglishMeanings() async throws {
+        let lexicon = LocalLexicon(entries: ContentLibrary.loadDictionary())
+        let cases = [
+            ("来て", "来る", "くる", "こちらへ向かって近づく", "to come"),
+            ("みんな", "みんな", "みんな", "すべての人", "everyone"),
+            ("今日", "今日", "きょう", "きょう。この日", "today")
+        ]
+        for (surface, lemma, reading, japanese, english) in cases {
+            let token = Token(surface: surface, romaji: "", start: 0, end: 1, pos: "word",
+                              jaDefinitions: [japanese], baseForm: lemma, baseReading: reading)
+            let meaning = try #require(lexicon.instantExplanation(for: token))
+            #expect(meaning.definitions.contains(where: { $0.contains(english) }))
+            #expect(meaning.jaDefinitions == [japanese])
+        }
+
+        let token = Token(surface: "例の語", romaji: "", start: 0, end: 1, pos: "noun",
+                          jaDefinitions: ["例として使う語"])
+        let service = WordExplainService(api: SupabaseAPI(baseURL: nil, anonKey: ""), lexicon: .empty)
+        let key = WordExplainService.lookupKey(for: token, sentence: "")
+        await service.preload([key: Data(#"{"word":"例の語","definitions":["example term"]}"#.utf8)])
+        let outcome = await service.lookup(token: token, sentence: "", appUserId: "test")
+        #expect(outcome.explanation.definitions == ["example term"])
+        #expect(outcome.explanation.jaDefinitions == ["例として使う語"])
+    }
+
+    @Test func everyBundledJapaneseWordHasAnOfflineEnglishDefinition() {
+        let clips = ContentLibrary.loadSeedClips()
+        let lexicon = LocalLexicon(entries: ContentLibrary.loadDictionary())
+        let tokens = clips.flatMap(\.lines).flatMap(\.tokens).filter(\.isDictionaryWord)
+        #expect(!tokens.isEmpty)
+        let missing = Set(tokens.filter { lexicon.instantExplanation(for: $0)?.hasEnglishMeaning != true }.map(\.surface))
+        #expect(missing.isEmpty)
+    }
+
+    @Test func offlineIndexesResolveLessCommonWordsAndNames() throws {
+        let words = try #require(ContentLibrary.englishDictionaryURL)
+        let names = try #require(ContentLibrary.englishNameDictionaryURL)
+        let lexicon = LocalLexicon(entries: [:], englishIndexURL: words, englishNameIndexURL: names)
+        let noun = Token(surface: "聴解", reading: "ちょうかい", romaji: "", start: 0, end: 1, pos: "noun")
+        let properName = Token(surface: "徳川家康", reading: "とくがわいえやす", romaji: "",
+                               start: 0, end: 1, pos: "proper noun")
+        let nounMeaning = try #require(lexicon.instantExplanation(for: noun))
+        let nameMeaning = try #require(lexicon.instantExplanation(for: properName))
+        #expect(nounMeaning.englishDefinitions.contains(where: { $0.contains("listening") }))
+        #expect(nameMeaning.englishDefinitions.contains(where: { $0.contains("Tokugawa Ieyasu") }))
+
+        let hours = Token(surface: "８時半過ぎ", romaji: "", start: 0, end: 1, pos: "noun")
+        let time = Token(surface: "７時半", romaji: "", start: 0, end: 1, pos: "noun")
+        #expect(lexicon.instantExplanation(for: hours)?.englishDefinitions == ["after 8:30"])
+        #expect(lexicon.instantExplanation(for: time)?.englishDefinitions == ["7:30"])
+        let emphasis = Token(surface: "ぁ", romaji: "", start: 0, end: 1, pos: "punct")
+        #expect(!emphasis.isDictionaryWord)
     }
 
     @Test func rubySplitStripsOkurigana() {
@@ -776,6 +982,26 @@ struct JojoTests {
         #expect(first.clips.first?.clip.lines == clip.lines)
         let persisted = try #require(first.clips.first?.json)
         #expect(try JSONDecoder().decode(Clip.self, from: persisted).lines == clip.lines)
+    }
+
+    @Test func immersiveLookupOpensForWordsEvenWhenTheCatalogDisablesTheirTapFlag() throws {
+        let app = try makeApp()
+        let clip = try #require(ContentLibrary.loadSeedClips().first)
+        let lookup = WordLookupController()
+        lookup.offlineOnly = true
+        app.profile.tapWordsEnabled = false
+        let word = Token(surface: "天気", reading: "てんき", romaji: "tenki", start: 0, end: 1,
+                         pos: "noun", tappable: false)
+
+        lookup.select(token: word, tokenIndex: 0, lineIndex: 0, clip: clip, app: app)
+        #expect(lookup.selection?.token == word)
+        #expect(lookup.explanation?.word == "天気")
+        #expect(lookup.deferredSave)
+
+        lookup.dismiss()
+        let punctuation = Token(surface: "。", romaji: "", start: 1, end: 1, pos: "punctuation")
+        lookup.select(token: punctuation, tokenIndex: 1, lineIndex: 0, clip: clip, app: app)
+        #expect(!lookup.isPresented)
     }
 
     @Test func publishedCatalogDropsTranscriptOnlyRows() throws {

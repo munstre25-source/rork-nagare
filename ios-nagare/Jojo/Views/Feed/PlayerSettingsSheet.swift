@@ -6,6 +6,8 @@ enum PlayerPrefs {
     static let focusModeKey = "jojo.focusMode"
     static let jlptLevelKey = "jojo.jlptLevel"
     static let karaokeTextSizeKey = "jojo.karaokeTextSize"
+    static let followsKaraokeKey = "jojo.followsKaraoke"
+    static let karaokeQuickControlsExpandedKey = "jojo.karaokeQuickControlsExpanded"
     static let popupTextSizeKey = "jojo.popupTextSize"
     static let immersionKaraokeStyleKey = "jojo.immersionKaraokeStyle"
     static let immersionTextPaletteKey = "jojo.immersionTextPalette"
@@ -18,6 +20,114 @@ enum PlayerPrefs {
         sizes[min(max(0, Int(index.rounded())), sizes.count - 1)]
     }
 }
+
+nonisolated enum KaraokeSizePreset: Int, CaseIterable, Identifiable {
+    case small, medium, large
+
+    static let smallFuriganaSize: CGFloat = 8
+    static let smallRomajiSize: CGFloat = 9
+
+    var id: Self { self }
+
+    init(storedValue: Double) {
+        guard storedValue.isFinite else {
+            self = .medium
+            return
+        }
+        switch storedValue {
+        case ..<0.5: self = .small
+        case 0.5..<1.5: self = .medium
+        default: self = .large
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .small: "Small"
+        case .medium: "Medium"
+        case .large: "Large"
+        }
+    }
+
+    var surfaceSize: CGFloat {
+        switch self {
+        case .small: 16
+        case .medium: 27
+        case .large: 38
+        }
+    }
+
+    var minimumRowHeight: CGFloat {
+        switch self {
+        case .small: 38
+        case .medium: 44
+        case .large: 54
+        }
+    }
+
+    var portraitDescription: String {
+        switch self {
+        case .small: "Fits more Japanese text in default portrait"
+        case .medium: "Standard text size in default portrait"
+        case .large: "Larger text in default portrait"
+        }
+    }
+}
+
+/// A single device preference shared by Profile and the player.
+struct SubtitleSizePicker: View {
+    @AppStorage(PlayerPrefs.karaokeTextSizeKey) private var storedSize = 1.0
+
+    var body: some View {
+        let size = KaraokeSizePreset(storedValue: storedSize)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label("Subtitle size", systemImage: "textformat")
+                Spacer()
+                Text("日本語")
+                    .font(JojoFont.jp(size.surfaceSize * 0.7, bold: true))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .frame(minHeight: 36)
+                    .modifier(KaraokeSizeZoom(size: size))
+                    .accessibilityHidden(true)
+            }
+            Picker("Subtitle size", selection: Binding(
+                get: { size },
+                set: { newSize in
+                    Haptics.selection()
+                    storedSize = Double(newSize.rawValue)
+                }
+            )) {
+                ForEach(KaraokeSizePreset.allCases) { preset in
+                    Text(preset.title).tag(preset)
+                }
+            }
+            .pickerStyle(.segmented)
+            Text(size.portraitDescription)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
+struct KaraokeSizeZoom: ViewModifier {
+    let size: KaraokeSizePreset?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content.keyframeAnimator(initialValue: CGFloat(1), trigger: size) { view, scale in
+            view.scaleEffect(scale, anchor: .topLeading)
+        } keyframes: { _ in
+            KeyframeTrack(\.self) {
+                MoveKeyframe(reduceMotion || size == nil ? CGFloat(1) : 0.94)
+                CubicKeyframe(CGFloat(1), duration: 0.24)
+            }
+        }
+    }
+}
+
 nonisolated enum ImmersionKaraokeStyle: String, CaseIterable, Identifiable {
     case classic = "Classic"
     case amber = "Amber Contrast"
@@ -46,7 +156,6 @@ nonisolated enum ImmersionTextPalette: String, CaseIterable, Identifiable {
         }
     }
 
-    var usesDarkInk: Bool { self == .warmAmber || self == .softCoral }
 }
 
 /// JLPT picker steps. The feed itself filters by the three reading bands.
@@ -85,13 +194,14 @@ nonisolated enum JLPTStep: String, CaseIterable, Identifiable, Sendable {
 struct PlayerSettingsSheet: View {
     let clip: Clip
     var currentLine: Int = 0
+    var showsSubtitleSize = false
 
     @Environment(AppModel.self) private var app
     @Environment(PlaybackCoordinator.self) private var coordinator
     @Environment(\.dismiss) private var dismiss
     @AppStorage(PlayerPrefs.focusModeKey) private var focusMode = false
     @AppStorage(PlayerPrefs.jlptLevelKey) private var storedLevel = ""
-    @AppStorage(PlayerPrefs.karaokeTextSizeKey) private var karaokeSize: Double = 1
+    @AppStorage(PlayerPrefs.followsKaraokeKey) private var followsKaraoke = true
     @AppStorage(PlayerPrefs.popupTextSizeKey) private var popupSize: Double = 1
     @AppStorage(PlayerPrefs.immersionKaraokeStyleKey) private var immersionStyle = ""
     @AppStorage(PlayerPrefs.immersionTextPaletteKey) private var immersionTextPalette = ImmersionTextPalette.warmAmber.rawValue
@@ -111,6 +221,7 @@ struct PlayerSettingsSheet: View {
                 levelSection
                 subtitlesSection
                 Section("Immersion karaoke") {
+                    Toggle("Follow playback", isOn: $followsKaraoke)
                     Picker("Word style", selection: Binding(
                         get: { ImmersionKaraokeStyle(rawValue: immersionStyle) ?? .classic },
                         set: { immersionStyle = $0.rawValue }
@@ -122,7 +233,7 @@ struct PlayerSettingsSheet: View {
                 }
                 if clip.isPortraitVideo,
                    ImmersionKaraokeStyle(rawValue: immersionStyle) == .amber {
-                    Section("Portrait immersion word color") {
+                    Section("Portrait immersion glow color") {
                         LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
                             ForEach(ImmersionTextPalette.allCases) { palette in
                                 Button {
@@ -138,11 +249,12 @@ struct PlayerSettingsSheet: View {
                                             ForEach(["魚", "を", "ボトル"], id: \.self) { sample in
                                                 Text(sample)
                                                     .font(.system(size: sample == "ボトル" ? 11 : 13, weight: .bold))
-                                                    .foregroundStyle(palette.usesDarkInk ? Color(hex: "#191919") : .white)
+                                                    .foregroundStyle(VocabularyInk.japanese(onLightPaper: false))
                                                     .lineLimit(1)
                                                     .minimumScaleFactor(0.65)
                                                     .frame(maxWidth: .infinity, minHeight: 28)
-                                                    .background(Color(hex: palette.hex), in: RoundedRectangle(cornerRadius: 6))
+                                                    .background(Color(hex: "#302B23"), in: RoundedRectangle(cornerRadius: 6))
+                                                    .shadow(color: Color(hex: palette.hex).opacity(0.55), radius: 4)
                                             }
                                         }
                                         HStack {
@@ -260,19 +372,16 @@ struct PlayerSettingsSheet: View {
             } label: {
                 Label("Translation", systemImage: "globe")
             }
-            Toggle(isOn: Binding(get: { app.profile.tapWordsEnabled }, set: { app.setTapWordsEnabled($0) })) {
-                Label("Tap words for meaning", systemImage: "hand.tap")
-            }
         } header: {
             Text("Subtitles")
         } footer: {
-            Text("Use the CC button on the player to show or hide subtitles. Spoken words light up as they're said.")
+            Text("Use CC to show or hide subtitles. Tap any word to open its dictionary card.")
         }
     }
 
     private var sizeSection: some View {
         Section("Text size") {
-            sizeRow("Subtitles", systemImage: "textformat", value: $karaokeSize)
+            if showsSubtitleSize { SubtitleSizePicker() }
             sizeRow("Dictionary card", systemImage: "rectangle.on.rectangle", value: $popupSize)
         }
     }

@@ -1,22 +1,27 @@
 import Foundation
 
 /// Optional pitch-accent hint for the dictionary card.
-/// Prefers an explicit lexicon / token value; otherwise estimates a common pattern when confident.
+/// Uses the clip's explicit accent or a matching dictionary reading.
+@MainActor
 enum PitchAccent {
     /// NHK-style drop index: 0 = heiban, 1 = atamadaka, n = nakadaka / odaka.
     static func resolve(explicit: Int?, reading: String?, surface: String) -> Int? {
         if let explicit, explicit >= 0 { return explicit }
-        let kana = JapaneseText.hiragana(reading?.isEmpty == false ? reading! : surface)
-        guard kana.count >= 2, kana.count <= 6 else { return nil }
-        // Only estimate for short native-looking words; skip punctuation and romaji-only.
-        guard kana.unicodeScalars.allSatisfy({ (0x3040...0x309F).contains($0.value) || (0x30A0...0x30FF).contains($0.value) }) else {
-            return nil
+        guard let reading, !reading.isEmpty else { return nil }
+        let variants = StudyReference.accents(word: surface, readings: [reading])
+        return variants.count == 1 ? variants.first?.drop : nil
+    }
+
+    static func morae(_ reading: String) -> [String] {
+        var result: [String] = []
+        for character in JapaneseText.hiragana(reading) {
+            if "ゃゅょぁぃぅぇぉゎ".contains(character), !result.isEmpty {
+                result[result.count - 1].append(character)
+            } else {
+                result.append(String(character))
+            }
         }
-        // Heuristic: many two-mora particles / light words are heiban; longer verbs often drop after stem.
-        if kana.count == 2 { return 0 }
-        if kana.hasSuffix("い") && kana.count == 3 { return 0 }
-        if kana.hasSuffix("る") || kana.hasSuffix("う") { return 2 }
-        return nil
+        return result
     }
 
     static func label(_ accent: Int, moraCount: Int) -> String {

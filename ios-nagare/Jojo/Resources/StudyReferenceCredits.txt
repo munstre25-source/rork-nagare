@@ -1,0 +1,31 @@
+StudyReference.sqlite contains separate collections of modified Japanese study data.
+
+Stroke paths are sampled from KanjiVG, © Ulrich Apel, under CC BY-SA 3.0.
+Source: https://github.com/KanjiVG/kanjivg
+License: https://creativecommons.org/licenses/by-sa/3.0/
+
+On’yomi and kun’yomi readings are extracted from KANJIDIC2, © James William
+Breen and the Electronic Dictionary Research and Development Group, under
+CC BY-SA 4.0.
+Source: https://www.edrdg.org/kanjidic/kanjidic2.xml.gz
+License: https://www.edrdg.org/edrdg/licence.html
+
+Pitch accent notation was provided by Uros O. through the free Kanjium
+database. Spellings and readings are normalized and indexed under CC BY-SA 4.0.
+Source: https://github.com/mifunetoshiro/kanjium/blob/master/data/source_files/raw/accents.txt
+License: https://creativecommons.org/licenses/by-sa/4.0/
+
+The sources table in StudyReference.sqlite records the SHA-256 of each input.
+To refresh the data for a release, download current source files, install
+svgpathtools 1.7.2, and run:
+
+python3 ios-nagare/Scripts/build_study_reference.py kanjivg.tar.gz kanjidic2.xml.gz accents.txt ios-nagare/Jojo/Resources/StudyReference.sqlite
+Offline English dictionary and name indexes
+JMdict and JMnedict © James William Breen and the Electronic Dictionary
+Research and Development Group. From the jmdict-simplified release
+3.6.2+20261102210542. Jojo indexes English glosses, spellings, and readings.
+These derived indexes are distributed under CC BY-SA 4.0.
+https://www.edrdg.org/edrdg/licence.html
+https://creativecommons.org/licenses/by-sa/4.0/
+https://github.com/scriptin/jmdict-simplified/releases/tag/3.6.2%2B20261102210542
+

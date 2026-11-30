@@ -20,15 +20,12 @@ struct FeedView: View {
     @State private var pendingLoopLine: Int?
     // One full-screen clip per page. Feed controls overlay the video; maximize hides them.
     @State private var videoExpanded: Bool = false
-    @AppStorage(PlayerPrefs.immersionKaraokeStyleKey) private var immersionStyle = ""
-    @State private var showImmersionStyleChoice = false
-    /// Maximize shortcut: a swipe down brings the navigation dock back over the theater;
-    /// a swipe up tucks it away again — no need to minimize first.
-    @State private var maximizeNavShown: Bool = false
     @State private var theaterOptionsPresented = false
     @State private var goalCompletionVisible = false
-    @State private var headerHeight: CGFloat = 96
-    @State private var portraitProgressHeight: CGFloat = 42
+    @State private var progressRowCollapsed = false
+    @State private var resumeHeaderHeight: CGFloat = 0
+    private let navigationRowHeight: CGFloat = 38
+    private let progressRowHeight: CGFloat = 26
     @State private var celebration: FeedCelebration?
     @AppStorage(PlayerPrefs.focusModeKey) private var focusMode = false
     @AppStorage("jojo.seenAchievements") private var seenAchievements = ""
@@ -48,31 +45,41 @@ struct FeedView: View {
     @State private var isHandlingFeedTail = false
     @State private var isRefreshingFeedTail = false
     @State private var lastFeedTailRefreshAt = Date.distantPast
-    /// Bumped whenever page height may change so the pager can re-pin the current clip.
-    @State private var pageHeightEpoch: Int = 0
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let isActiveTab: Bool
     var onOpenExplore: () -> Void = {}
     var homeRequest: Int = 0
+    var floatingDockHeight: CGFloat = 0
     var tabBarHidden: Binding<Bool> = .constant(false)
 
     var body: some View {
+        GeometryReader { geometry in
+            feedContent(bottomSafeArea: geometry.safeAreaInsets.bottom)
+        }
+    }
+
+    private func feedContent(bottomSafeArea: CGFloat) -> some View {
         ZStack(alignment: .top) {
-            // The pager owns the full height. The For You / Explore header floats over the
-            // top: over a gradient on vertical Shorts, over a solid band on landscape clips
-            // (which get `topInset` so the picture still starts below it). The pager never
-            // resizes when chrome fades, so two half-clips are never on screen at once.
-            feedPager
+            // The pager owns the full viewport. The header's reserved space lives inside each
+            // page, so collapsing the progress row gives that space directly to the stage.
+            feedPager(bottomSafeArea: bottomSafeArea)
+                .ignoresSafeArea(.container, edges: .bottom)
             headerStack
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                    if abs(height - headerHeight) > 0.5 { headerHeight = height }
-                }
-                .background(alignment: .top) { headerBackdrop }
                 .frame(height: videoExpanded ? 0 : nil, alignment: .top)
                 .clipped()
                 .opacity(videoExpanded ? 0 : 1)
                 .allowsHitTesting(!videoExpanded)
+                .accessibilityHidden(videoExpanded)
                 .zIndex(1)
+
+            if portraitHeaderOnVideo {
+                portraitGutterControls
+                    .opacity(videoExpanded ? 0 : 1)
+                    .allowsHitTesting(!videoExpanded)
+                    .accessibilityHidden(videoExpanded)
+                    .zIndex(1)
+            }
 
             if let celebration {
                 FeedCelebrationToast(celebration: celebration)
@@ -122,26 +129,11 @@ struct FeedView: View {
 
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.watchBackground.ignoresSafeArea())
+        .background((videoExpanded && portraitHeaderOnVideo ? Color.watchBackground : Color.immersionSurface)
+            .ignoresSafeArea())
         .environment(coordinator)
         .environment(lookup)
         .simultaneousGesture(TapGesture().onEnded { revealWatchChrome() })
-        // Maximize shortcut: vertical swipes nudge the navigation in and out while the
-        // theater keeps playing. A swipe down shows the dock, up hides it again.
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 28)
-                .onEnded { value in
-                    guard videoExpanded else { return }
-                    let dy = value.translation.height
-                    if dy > 48, !maximizeNavShown {
-                        Haptics.selection()
-                        withAnimation(.snappy) { maximizeNavShown = true }
-                    } else if dy < -48, maximizeNavShown {
-                        Haptics.selection()
-                        withAnimation(.snappy) { maximizeNavShown = false }
-                    }
-                }
-        )
         .onAppear {
             if seenAchievements.isEmpty { checkAchievements() }
             setup()
@@ -151,23 +143,8 @@ struct FeedView: View {
         }
         // Immersion keeps the main tab bar hidden independently of playback chrome.
         .onChange(of: videoExpanded) { _, expanded in
-            if !expanded { maximizeNavShown = false }
-            if expanded {
-                revealWatchChrome()
-                showImmersionStyleChoice = currentClip?.isPortraitVideo == true && immersionStyle.isEmpty
-            }
+            if expanded { revealWatchChrome() }
             syncDock()
-            bumpPageHeightEpoch()
-        }
-        .onChange(of: maximizeNavShown) { _, shown in
-            bumpPageHeightEpoch()
-            if shown { revealWatchChrome() }
-        }
-        .onChange(of: watchChromeVisible) { _, _ in
-            bumpPageHeightEpoch()
-        }
-        .onChange(of: app.hidesMainTabBar) { _, _ in
-            bumpPageHeightEpoch()
         }
         .onChange(of: app.goalCelebrationCount) { _, _ in
             celebrate(FeedCelebration(kind: .goal, title: "You're on fire!",
@@ -181,13 +158,6 @@ struct FeedView: View {
         .onChange(of: theaterOptionsPresented) { _, presented in
             if presented { chromeHideTask?.cancel() } else { scheduleWatchChromeHide() }
         }
-        .accessibilityActions {
-            if videoExpanded {
-                Button(maximizeNavShown ? "Hide playback controls" : "Show playback controls") {
-                    maximizeNavShown.toggle()
-                }
-            }
-        }
         .onDisappear {
             autoAdvanceTask?.cancel()
             if videoExpanded { app.hidesMainTabBar = false }
@@ -195,6 +165,7 @@ struct FeedView: View {
         .onChange(of: isActiveTab) { _, active in
             syncDock()
             if active {
+                if !videoExpanded { setProgressRowCollapsed(false) }
                 Task { await app.refreshRemoteClips() }
                 resumeIfPossible()
                 scheduleWatchChromeHide()
@@ -213,7 +184,7 @@ struct FeedView: View {
             quizClip = nil
             bornCard = nil
             videoExpanded = false
-            maximizeNavShown = false
+            setProgressRowCollapsed(false)
             theaterOptionsPresented = false
             coordinator.endHoldSlow()
             showWatchChrome()
@@ -286,12 +257,6 @@ struct FeedView: View {
         .onChange(of: coordinator.player?.isPlaying ?? false) { _, playing in
             if playing { scheduleWatchChromeHide() } else { showWatchChrome() }
         }
-        .alert("Choose your immersion karaoke", isPresented: $showImmersionStyleChoice) {
-            Button("Classic (Default)") { immersionStyle = ImmersionKaraokeStyle.classic.rawValue }
-            Button("Use Amber Contrast") { immersionStyle = ImmersionKaraokeStyle.amber.rawValue }
-        } message: {
-            Text("Classic keeps the original portrait karaoke text over the video. Amber Contrast is an optional style that adds charcoal word tiles and marks the spoken word in warm amber. You can change this in Player settings.")
-        }
         .sheet(item: $infoClip) { clip in
             ClipInfoSheet(
                 clip: clip,
@@ -327,119 +292,162 @@ struct FeedView: View {
         }
     }
 
-    private var currentClip: Clip? {
-        guard let currentId else { return clips.first }
-        return clips.first { $0.id == currentId }
-    }
-
-    /// Portrait Shorts reserve a solid strip for progress above the picture. The mode
-    /// switch then floats over the top of the video and can fade without moving the pager.
     private var headerStack: some View {
-        VStack(spacing: 0) {
-            statusHeader
-            header.opacity(navigationChromeOpacity)
-        }
-    }
-
-    private var statusHeader: some View {
         VStack(spacing: 0) {
             if !focusMode {
                 ProgressStrip(dueWords: dueReviewKeys.count, onReview: openDueReview)
-            }
-            if showResumeChip, let resumeSnapshot {
-                ResumeChip(
-                    title: resumeSnapshot.title,
-                    channel: resumeSnapshot.channel,
-                    time: resumeSnapshot.time,
-                    onResume: { resumeFromSnapshot() },
-                    onDismiss: {
-                        showResumeChip = false
-                        ResumePlaybackStore.clear()
-                        self.resumeSnapshot = nil
+                    .frame(height: progressRowHeight)
+                    .frame(height: progressRowCollapsed ? 0 : progressRowHeight)
+                    .clipped()
+                    .opacity(progressRowCollapsed ? 0 : 1)
+                    .allowsHitTesting(!progressRowCollapsed)
+                    .accessibilityHidden(progressRowCollapsed)
+                    .background {
+                        if !progressRowCollapsed { headerBackdrop }
                     }
-                )
+            }
+            header
+            if showResumeChip {
+                resumeHeader
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                        if height > 0, abs(height - resumeHeaderHeight) > 0.5 { resumeHeaderHeight = height }
+                    }
             }
         }
-        .frame(maxWidth: .infinity)
-        .opacity(statusChromeOpacity)
-        .background(Color.watchBackground.ignoresSafeArea(edges: .top))
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-            if height.isFinite, height > 0, abs(height - portraitProgressHeight) > 0.5 {
-                portraitProgressHeight = height
-            }
+        .background {
+            if !portraitHeaderOnVideo { headerBackdrop }
         }
     }
 
-    private var portraitProgressInset: CGFloat {
-        (!focusMode || (showResumeChip && resumeSnapshot != nil)) ? portraitProgressHeight : 0
+    private var portraitHeaderOnVideo: Bool {
+        (clips.first { $0.id == currentId } ?? clips.first)?.isPortraitVideo == true
     }
 
-    /// Playback settles persistent controls instead of removing them. Shorts need the
-    /// lightest treatment because this chrome sits directly over the picture; landscape
-    /// clips have a solid header band and can remain a little stronger.
-    private var navigationChromeOpacity: Double {
-        guard !watchChromeVisible else { return 1 }
-        return currentClip?.isPortraitVideo == true ? 0.30 : 0.48
+    private func headerInset(for clip: Clip) -> CGFloat {
+        let resume = showResumeChip ? resumeHeaderHeight : 0
+        return clip.isPortraitVideo ? progressHeaderHeight : progressHeaderHeight + navigationRowHeight + resume
     }
 
-    /// Progress and resume notices stay discoverable and tappable without competing with
-    /// karaoke. Important, time-limited toasts temporarily restore everything to full strength.
-    private var statusChromeOpacity: Double {
-        guard !watchChromeVisible else { return 1 }
-        return currentClip?.isPortraitVideo == true ? 0.20 : 0.36
+    private var progressHeaderHeight: CGFloat {
+        focusMode || progressRowCollapsed ? 0 : progressRowHeight
     }
 
     @ViewBuilder
-    private var headerBackdrop: some View {
-        if currentClip?.isPortraitVideo == true {
-            LinearGradient(
-                colors: [Color.black.opacity(0.72), Color.black.opacity(0.35), .clear],
-                startPoint: .top, endPoint: .bottom
+    private var resumeHeader: some View {
+        if showResumeChip, let resumeSnapshot {
+            ResumeChip(
+                title: resumeSnapshot.title,
+                channel: resumeSnapshot.channel,
+                time: resumeSnapshot.time,
+                onResume: { resumeFromSnapshot() },
+                onDismiss: {
+                    showResumeChip = false
+                    ResumePlaybackStore.clear()
+                    self.resumeSnapshot = nil
+                }
             )
-            .padding(.bottom, -36)
-            .ignoresSafeArea(edges: .top)
-            .allowsHitTesting(false)
-            .opacity(watchChromeVisible ? 1 : 0.42)
-        } else {
-            Color.watchBackground
-                .ignoresSafeArea(edges: .top)
         }
     }
 
-    /// Feed navigation: beneath progress on portrait Shorts, above it on wide clips.
+    private var headerBackdrop: some View {
+        Color.watchBackground
+            .ignoresSafeArea(edges: .top)
+            .allowsHitTesting(false)
+    }
+
+    @ViewBuilder
     private var header: some View {
-        HStack(spacing: 0) {
-            Button {
-                Haptics.selection()
-                GuidanceCenter.shared.noteOpenedLibrary()
-                showLibrary = true
-            } label: {
-                Image(systemName: "books.vertical")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 44, height: 44)
+        if portraitHeaderOnVideo {
+            headerTabs(onVideo: true)
+                .frame(maxWidth: .infinity)
+                .frame(height: navigationRowHeight)
+        } else {
+            HStack(spacing: 0) {
+                libraryButton(onDarkGutter: false)
+                if !focusMode { progressButton(onDarkGutter: false) }
+                Spacer(minLength: 0)
+                searchButton(onDarkGutter: false)
             }
-            .accessibilityLabel("Library")
-            .coachTarget(.library, active: isActiveTab)
-            Spacer(minLength: 0)
-            CenteredModeSwitch(forYouSelected: true, onForYou: {}, onExplore: onOpenExplore)
-                .coachTarget(.exploreSwitch, active: isActiveTab)
-            Spacer(minLength: 0)
-            // Report lives in the clip's info sheet (the ⓘ under the video), so the corner
-            // holds the one thing people look for up here: search.
-            Button {
-                Haptics.selection()
-                showSearch = true
-            } label: {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 44, height: 44)
-            }
-            .accessibilityLabel("Search clips by word")
+            .overlay { headerTabs(onVideo: false) }
+            .padding(.horizontal, 8)
+            .frame(height: navigationRowHeight)
         }
-        .padding(.horizontal, 8)
-        .frame(height: 44)
+    }
+
+    private var portraitGutterControls: some View {
+        HStack(alignment: .top, spacing: 0) {
+            // Stacking gives both actions 44-point targets within the narrow gutter.
+            VStack(spacing: 0) {
+                libraryButton(onDarkGutter: true)
+                if !focusMode { progressButton(onDarkGutter: true) }
+            }
+            Spacer(minLength: 0)
+            searchButton(onDarkGutter: true)
+        }
+        .padding(.top, progressHeaderHeight + (navigationRowHeight - 44) / 2)
+    }
+
+    private func headerTabs(onVideo: Bool) -> some View {
+        CenteredModeSwitch(forYouSelected: true, onForYou: {}, onExplore: onOpenExplore,
+                           underlineHeight: 2, onVideo: onVideo, showsDivider: true)
+            .opacity(onVideo && !watchChromeVisible ? 0.78 : 1)
+            .coachTarget(.exploreSwitch, active: isActiveTab)
+    }
+
+    private func searchButton(onDarkGutter: Bool) -> some View {
+        Button {
+            Haptics.selection()
+            showSearch = true
+        } label: {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(onDarkGutter ? Color.white : Color.secondary)
+                .padding(.trailing, onDarkGutter ? 16 : 0)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Search clips by word")
+    }
+
+    private func libraryButton(onDarkGutter: Bool) -> some View {
+        Button {
+            Haptics.selection()
+            GuidanceCenter.shared.noteOpenedLibrary()
+            showLibrary = true
+        } label: {
+            Image(systemName: "books.vertical")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(onDarkGutter ? Color.white : Color.secondary)
+                .padding(.leading, onDarkGutter ? 16 : 0)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Library")
+        .coachTarget(.library, active: isActiveTab)
+    }
+
+    private func progressButton(onDarkGutter: Bool) -> some View {
+        Button {
+            Haptics.selection()
+            setProgressRowCollapsed(!progressRowCollapsed)
+        } label: {
+            Image(systemName: "chart.bar.xaxis")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(progressRowCollapsed ? (onDarkGutter ? Color.white : Color.secondary)
+                                 : (onDarkGutter ? Color.videoControlAccent : Color.sakuraPink))
+                .padding(.leading, onDarkGutter ? 16 : 0)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(progressRowCollapsed ? "Show daily progress" : "Hide daily progress")
+    }
+
+    private func setProgressRowCollapsed(_ collapsed: Bool) {
+        guard progressRowCollapsed != collapsed else { return }
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) {
+            progressRowCollapsed = collapsed
+        }
     }
 
     private func celebrate(_ item: FeedCelebration) {
@@ -533,12 +541,15 @@ struct FeedView: View {
     }
 
     /// Until a few words are saved (and outside the guided tour), say what a word tap does.
-    private var feedPager: some View {
+    private func feedPager(bottomSafeArea: CGFloat) -> some View {
         ClipPager(
             ids: clips.map(\.id),
             currentId: $currentId,
             isDisabled: lookup.isPresented || quizClip != nil,
-            onAdvancePastEnd: { continueFeedAtTail() }
+            onAdvancePastEnd: { continueFeedAtTail() },
+            onPageSettled: {
+                if isActiveTab && !videoExpanded { setProgressRowCollapsed(true) }
+            }
         ) { id in
             if let clip = clips.first(where: { $0.id == id }) {
                         ClipStageView(
@@ -550,15 +561,13 @@ struct FeedView: View {
                             videoExpanded: videoExpanded,
                             // Player controls follow tap-to-reveal and auto-hide independently
                             // from the swipe-down navigation dock.
-                            showsTheaterControls: videoExpanded && watchChromeVisible,
                             onTheaterPresentationChange: { theaterOptionsPresented = $0 },
                             onToggleVideoSize: {
                                 Haptics.selection()
-                                // Jump the page height; animating header/dock height leaves the
-                                // scroll offset between two clips.
-                                var transaction = Transaction()
-                                transaction.disablesAnimations = true
-                                withTransaction(transaction) { videoExpanded.toggle() }
+                                withAnimation(reduceMotion ? nil : Motion.immersionResize) {
+                                    videoExpanded.toggle()
+                                    syncDock()
+                                }
                             },
                             onActivate: { coordinator.activate(clip) },
                             onFullscreen: {
@@ -574,25 +583,22 @@ struct FeedView: View {
                             watchChromeHidden: !watchChromeVisible,
                             onRevealWatchChrome: { revealWatchChrome() },
                             onSkip: {
-                                if let id = currentId, let clip = clips.first(where: { $0.id == id }) {
-                                    app.noteClipSkipped(clip)
-                                }
+                                guard currentId == clip.id else { return }
+                                app.noteClipSkipped(clip)
                                 mirrorUpcoming()
                                 advance()
                             },
                             reportsCoachAnchors: true,
-                            topInset: videoExpanded
-                                ? 0
-                                : (clip.isPortraitVideo ? portraitProgressInset : headerHeight)
+                            topInset: videoExpanded ? 0 : headerInset(for: clip),
+                            bottomInset: bottomSafeArea + (videoExpanded ? 0 : floatingDockHeight),
+                            bottomSafeArea: bottomSafeArea,
+                            portraitHeaderScrimHeight: navigationRowHeight
                         )
-                        .background(Color.watchBackground)
-                        // Opaque mask so the next page cannot show through rounded corners.
-                        .compositingGroup()
             } else {
-                Color.watchBackground
+                Color.immersionSurface
             }
         }
-        .background(Color.watchBackground)
+        .background(Color.immersionSurface)
         .clipped()
     }
 
@@ -620,15 +626,7 @@ struct FeedView: View {
 
     /// The dock returns when the learner exits immersion.
     private func syncDock() {
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            app.hidesMainTabBar = videoExpanded && isActiveTab
-        }
-    }
-
-    private func bumpPageHeightEpoch() {
-        pageHeightEpoch &+= 1
+        app.hidesMainTabBar = videoExpanded && isActiveTab
     }
 
     private func setup() {
@@ -916,7 +914,6 @@ struct FeedView: View {
                   shadowingClip == nil,
                   fullscreenClip == nil else { return }
             withAnimation(.easeInOut(duration: 0.45)) {
-                if videoExpanded { maximizeNavShown = false }
                 watchChromeVisible = false
                 app.feedChromeHidden = true
             }

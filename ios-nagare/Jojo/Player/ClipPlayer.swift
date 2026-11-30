@@ -8,6 +8,8 @@ protocol ClipPlayer: AnyObject {
     var currentTime: Double { get }
     var duration: Double { get }
     var isPlaying: Bool { get }
+    var isMediaPlaying: Bool { get }
+    var seekRevision: Int { get }
     /// The learner's intended state. This can differ from `isPlaying` while media buffers.
     var playbackRequested: Bool { get }
     var rate: Double { get }
@@ -32,6 +34,8 @@ protocol ClipPlayer: AnyObject {
 
 extension ClipPlayer {
     var playbackRequested: Bool { isPlaying }
+    var isMediaPlaying: Bool { isPlaying }
+    var seekRevision: Int { 0 }
 
     func togglePlay() {
         if playbackRequested {
@@ -46,6 +50,14 @@ extension ClipPlayer {
 
     /// Index of the token currently being spoken in the current line.
     var currentTokenIndex: Int? { spokenToken }
+
+    func sentenceRange(at index: Int) -> ClosedRange<Double>? {
+        guard let line = clip.lines[safe: index], line.start.isFinite, line.end.isFinite,
+              duration.isFinite else { return nil }
+        let start = max(0, line.start)
+        let end = min(duration, line.end)
+        return end > start ? start...end : nil
+    }
 
     /// Cycles 1x → 0.75x → 0.5x → 1x.
     func cycleRate() {
@@ -80,10 +92,13 @@ enum PlaybackUI {
     ) -> Double {
         let clock = min(max(0, time), duration)
         let nextLine = clip.lineIndex(at: clock)
-        if nextLine != line { line = nextLine }
         let nextToken = tokenIndex(clip: clip, line: nextLine, time: clock)
+        let cueChanged = nextLine != line || nextToken != token
+        if nextLine != line { line = nextLine }
         if nextToken != token { token = nextToken }
-        if abs(clock - uiTime) >= 0.25 {
+        let wasInSentence = clip.lines[safe: nextLine].map { uiTime >= $0.start && uiTime < $0.end }
+        let isInSentence = clip.lines[safe: nextLine].map { clock >= $0.start && clock < $0.end }
+        if uiTime != clock && (cueChanged || wasInSentence != isInSentence || abs(clock - uiTime) >= 0.25) {
             uiTime = clock
         }
         return clock
@@ -103,45 +118,13 @@ enum PlaybackUI {
         token = tokenIndex(clip: clip, line: line, time: clock)
     }
 
-    /// Word under the playhead. Verified token timestamps always win. Landscape clips that
-    /// only have sentence timing receive a stable, character-weighted karaoke fallback;
-    /// portrait clips keep their existing sentence-level presentation.
+    /// Word cues require aligned timestamps and use half-open intervals.
     static func tokenIndex(clip: Clip, line: Int, time: Double) -> Int? {
         guard let row = clip.lines[safe: line],
-              time >= row.start, time <= row.end + 0.2 else { return nil }
-        if row.hasWordTiming {
-            return row.tokens.lastIndex { $0.start <= time && time < $0.end && !$0.isPunctuation }
+              row.hasWordTiming, time >= row.start, time < row.end else { return nil }
+        return row.tokens.lastIndex {
+            $0.start <= time && time < $0.end && !$0.isPunctuation && !$0.surface.isEmpty
         }
-        guard !clip.isPortraitVideo else { return nil }
-        return estimatedTokenIndex(in: row, at: time)
-    }
-
-    private static func estimatedTokenIndex(in row: Line, at time: Double) -> Int? {
-        guard row.start.isFinite, row.end.isFinite, row.end > row.start,
-              time >= row.start, time < row.end else { return nil }
-        let spoken = row.tokens.indices.filter { index in
-            let token = row.tokens[index]
-            return !token.isPunctuation
-                && !token.surface.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }
-        guard !spoken.isEmpty else { return nil }
-
-        let weights = spoken.map { index -> Double in
-            let units = row.tokens[index].surface.unicodeScalars.reduce(into: 0) { count, scalar in
-                if !CharacterSet.whitespacesAndNewlines.contains(scalar) { count += 1 }
-            }
-            return Double(max(1, units))
-        }
-        let totalWeight = weights.reduce(0, +)
-        guard totalWeight > 0 else { return spoken.first }
-        let progress = min(max((time - row.start) / (row.end - row.start), 0), 0.999_999)
-        let target = progress * totalWeight
-        var boundary = 0.0
-        for (offset, index) in spoken.enumerated() {
-            boundary += weights[offset]
-            if target < boundary { return index }
-        }
-        return spoken.last
     }
 }
 
@@ -149,9 +132,9 @@ enum PlaybackUI {
 /// curated offline clips remain playable without a remote embed or network connection.
 @MainActor
 enum ClipPlayerFactory {
-    static func make(for clip: Clip, autoplaysOnLoad: Bool = true) -> any ClipPlayer {
+    static func make(for clip: Clip) -> any ClipPlayer {
         if clip.hasLocalVideo { return LocalClipPlayer(clip: clip) }
-        if clip.hasRealVideo { return YouTubeClipPlayer(clip: clip, autoplaysOnLoad: autoplaysOnLoad) }
+        if clip.hasRealVideo { return YouTubeClipPlayer(clip: clip) }
         return SimulatedClipPlayer(clip: clip)
     }
 }

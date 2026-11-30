@@ -96,6 +96,10 @@ extension Color {
     static let bgElevatedDark = Color.adaptive(light: "#FFFFFF", dark: "#1C1C1E")
     /// Karaoke follows the app appearance: paper-white in light mode, soft charcoal in dark.
     static let karaokePaper = Color.adaptive(light: "#FFFFFF", dark: "#1F1F1F")
+    static let immersionSurface = Color.adaptive(light: "#F8F8F8", dark: "#181818")
+    static let immersionReading = Color.adaptive(light: "#666666", dark: "#AAAAAA")
+    static let immersionTranslation = Color.adaptive(light: "#555555", dark: "#CCCCCC")
+    static let immersionSentenceMenu = Color.adaptive(light: "#666666", dark: "#999999")
     static let hairlineDark = Color.adaptive(light: "#E5E5EA", dark: "#2A2A2A")
     /// App page background — cream in light; night indigo (Sakura) or warm black (Amber) in dark.
     static var canvas: Color { JojoPalette.color(
@@ -279,6 +283,31 @@ extension Color {
 
 /// Jewel colors for Japanese, karaoke, and the dictionary. Each accent has a white-page set and a night set.
 /// Feed hierarchy (Kiku-style): white Japanese, muted readings, POS underlines, green spoken cursor, accent tap.
+enum VocabularyInk {
+    static func underline(encountered: Bool, onLightPaper: Bool) -> Color {
+        if encountered { return Color(hex: onLightPaper ? "#995300" : "#FFAA18") }
+        return Color(hex: onLightPaper ? "#1E58AF" : "#3683F7")
+    }
+
+    static func selection(onLightPaper: Bool) -> Color {
+        Color(hex: onLightPaper ? "#FFE1B1" : "#63451F")
+    }
+
+    static func spoken(onLightPaper: Bool) -> Color {
+        Color(hex: onLightPaper ? "#16834A" : "#4BDC8D")
+    }
+
+    static func japanese(onLightPaper: Bool) -> Color {
+        Color(hex: onLightPaper ? "#171717" : "#FFFFFF")
+    }
+
+    static func reading(onLightPaper: Bool) -> Color {
+        Color(hex: onLightPaper ? "#555555" : "#AAAAAA")
+    }
+
+    static let encounterAnimation = Animation.easeInOut(duration: 0.15)
+}
+
 enum LearningInk {
     /// Kanji and kana at rest. Near-black on white, white on night, for every accent.
     /// Portrait bands always use white ink so light-mode paper colors stay readable on footage.
@@ -431,6 +460,8 @@ extension View {
 /// Shared animation curves so feed, popup and tabs feel like one product.
 enum Motion {
     static let lineAdvance = Animation.spring(response: 0.42, dampingFraction: 0.86)
+    static let immersionResize = Animation.easeInOut(duration: 0.32)
+    static let karaokeAids = Animation.easeInOut(duration: 0.20)
     static let popupSpring = Animation.spring(response: 0.38, dampingFraction: 0.78)
     static let tabSlide = Animation.spring(response: 0.36, dampingFraction: 0.82)
     static let cardFlip = Animation.spring(response: 0.62, dampingFraction: 0.78)
@@ -457,6 +488,8 @@ enum Radius {
 
 /// Typography helpers. Japanese uses bundled Noto Sans JP (fallback Hiragino Sans); English uses SF Pro.
 enum JojoFont {
+    static let karaokeSemibold = "HiraginoSans-W6"
+
     static func jp(_ size: CGFloat, bold: Bool = false, relativeTo style: Font.TextStyle = .body) -> Font {
         .custom(FontRegistry.fontName(bold: bold), size: size, relativeTo: style)
     }

@@ -1,5 +1,23 @@
 import Foundation
 
+nonisolated struct DeckReviewBudget: Codable, Equatable {
+    var limit: Int?
+    var day: String?
+    var reviewed = 0
+
+    func remaining(on day: String) -> Int? {
+        limit.map { max(0, $0 - (self.day == day ? reviewed : 0)) }
+    }
+
+    mutating func record(on day: String) {
+        if self.day != day {
+            self.day = day
+            reviewed = 0
+        }
+        reviewed += 1
+    }
+}
+
 /// Shared eligibility and ordering for the dock, Vocab, Explore, and Profile.
 enum ReviewQueue {
     static func due(in words: [SavedWord], at now: Date = Date()) -> [SavedWord] {

@@ -24,17 +24,24 @@ struct ShortsHeader: View {
     }
 }
 
-/// Right-hand Shorts rail over the picture: speed, like, bookmark, info, CC, gear, size.
+/// The default portrait rail and the original maximized immersion controls.
 struct ShortsRail: View {
     let clip: Clip
     let player: (any ClipPlayer)?
     var expanded: Bool
+    var compact = false
     var onInfo: (() -> Void)?
     var onToggleSize: (() -> Void)?
     var onPresentationChange: (Bool) -> Void = { _ in }
 
     @Environment(AppModel.self) private var app
     @Environment(PlaybackCoordinator.self) private var coordinator
+    @AppStorage(PlayerPrefs.followsKaraokeKey) private var followsPlayback = true
+    @AppStorage(PlayerPrefs.subtitlesHiddenKey) private var subtitlesHidden = false
+    @State private var showsPlayerSettings = false
+
+    private var controlSize: CGFloat { expanded ? 42 : 44 }
+    private var iconSize: CGFloat { expanded ? 18 : 24 }
 
     private var rateLabel: String {
         switch coordinator.preferredRate {
@@ -45,51 +52,48 @@ struct ShortsRail: View {
     }
 
     var body: some View {
-        VStack(spacing: 6) {
-            Button {
-                Haptics.selection()
-                coordinator.cycleRate()
-            } label: {
-                Text(rateLabel)
-                    .font(.caption.weight(.heavy))
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-                    .foregroundStyle(.white)
-                    .frame(width: 42, height: 42)
-                    .modifier(VideoControlSurface())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Playback speed \(rateLabel)")
-
-            railButton(
-                app.isLiked(clip.id) ? "heart.fill" : "heart",
-                tint: app.isLiked(clip.id) ? .videoControlAccent : .white,
-                label: app.isLiked(clip.id) ? "Unlike video" : "Like video"
-            ) {
-                Haptics.light()
-                withAnimation(.snappy) { _ = app.toggleLike(clip.id) }
-            }
-
-            railButton(
-                app.isFavorite(clip.id) ? "bookmark.fill" : "bookmark",
-                tint: app.isFavorite(clip.id) ? .videoControlAccent : .white,
-                label: app.isFavorite(clip.id) ? "Remove bookmark" : "Bookmark clip"
-            ) {
-                Haptics.light()
-                withAnimation(.snappy) { _ = app.toggleFavorite(clip.id) }
+        VStack(spacing: expanded ? 6 : 0) {
+            if expanded || !compact {
+                Button(action: changeSpeed) {
+                    controlChrome(
+                        Text(rateLabel)
+                            .font(expanded ? .caption.weight(.heavy) : .subheadline.weight(.semibold))
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                            .foregroundStyle(.white)
+                    )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Playback speed")
+                .accessibilityValue(rateLabel)
+                railButton(
+                    app.isLiked(clip.id) ? "heart.fill" : "heart",
+                    tint: app.isLiked(clip.id) ? .videoControlAccent : .white,
+                    label: app.isLiked(clip.id) ? "Unlike video" : "Like video",
+                    action: toggleLike
+                )
+                railButton(
+                    app.isFavorite(clip.id) ? "bookmark.fill" : "bookmark",
+                    tint: app.isFavorite(clip.id) ? .videoControlAccent : .white,
+                    label: app.isFavorite(clip.id) ? "Remove bookmark" : "Bookmark clip",
+                    action: toggleBookmark
+                )
             }
 
-            if let onInfo {
-                railButton("info.circle", tint: .white, label: "Clip info", action: onInfo)
+            if expanded {
+                if let onInfo {
+                    railButton("info.circle", tint: .white, label: "Clip info", action: onInfo)
+                }
+                SubtitlesToggleButton(tint: .white, activeTint: Color(hex: "#FFB020"),
+                                      size: iconSize, width: controlSize, onPicture: true)
+                    .frame(height: controlSize)
+                PlayerSettingsButton(clip: clip, player: player, tint: .white, size: iconSize,
+                                     width: controlSize, onPicture: true, onPresentationChange: onPresentationChange)
+                    .frame(height: controlSize)
+            } else {
+                optionsMenu
             }
-
-            SubtitlesToggleButton(tint: .white, activeTint: Color(hex: "#FFB020"), size: 18, width: 42, onPicture: true)
-                .frame(height: 42)
-
-            PlayerSettingsButton(clip: clip, player: player, tint: .white, size: 18, width: 42,
-                                 onPicture: true, onPresentationChange: onPresentationChange)
-                .frame(height: 42)
 
             if let onToggleSize {
                 railButton("viewfinder",
@@ -99,7 +103,71 @@ struct ShortsRail: View {
                 }
             }
         }
-        .shadow(color: .black.opacity(0.4), radius: 6, y: 1)
+        .shadow(color: .black.opacity(expanded ? 0.4 : 0.65), radius: expanded ? 6 : 4, y: 1)
+        .onChange(of: showsPlayerSettings) { _, shown in
+            onPresentationChange(shown)
+            if shown { coordinator.pauseForPopup() } else { coordinator.resumeAfterPopupIfNeeded() }
+        }
+        .sheet(isPresented: $showsPlayerSettings) {
+            PlayerSettingsSheet(clip: clip, currentLine: player?.currentLineIndex ?? 0, showsSubtitleSize: true)
+        }
+    }
+
+    private var optionsMenu: some View {
+        Menu {
+            if compact {
+                Button(app.isLiked(clip.id) ? "Unlike video" : "Like video", systemImage: "heart", action: toggleLike)
+                Button(app.isFavorite(clip.id) ? "Remove bookmark" : "Bookmark clip",
+                       systemImage: "bookmark", action: toggleBookmark)
+                Button("Playback speed · \(rateLabel)", systemImage: "speedometer", action: changeSpeed)
+            }
+            Button(subtitlesHidden ? "Show subtitles" : "Hide subtitles", systemImage: "captions.bubble") {
+                Haptics.selection()
+                subtitlesHidden.toggle()
+            }
+            Menu("Reading aids", systemImage: "captions.bubble") {
+                Picker("Furigana", selection: Binding(
+                    get: { app.profile.furiganaMode }, set: { app.setFuriganaMode($0) }
+                )) {
+                    ForEach(FuriganaMode.allCases) { mode in Text(mode.title).tag(mode) }
+                }
+                Toggle("Romaji", isOn: Binding(
+                    get: { app.profile.showRomaji }, set: { app.setShowRomaji($0) }
+                ))
+                Picker("English", selection: Binding(
+                    get: { app.profile.subtitleDisplay.english }, set: { app.setEnglishVisibility($0) }
+                )) {
+                    ForEach(EnglishVisibility.allCases) { mode in Text(mode.title).tag(mode) }
+                }
+                Toggle("Follow playback", isOn: $followsPlayback)
+            }
+            if let onInfo {
+                Button("Clip info", systemImage: "info.circle", action: onInfo)
+            }
+            Button("Player settings", systemImage: "slider.horizontal.3") { showsPlayerSettings = true }
+        } label: {
+            Image(systemName: "gearshape")
+                .font(.system(size: 24, weight: .medium))
+                .foregroundStyle(.white)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Playback options")
+    }
+
+    private func changeSpeed() {
+        Haptics.selection()
+        coordinator.cycleRate()
+    }
+
+    private func toggleLike() {
+        Haptics.light()
+        withAnimation(.snappy) { _ = app.toggleLike(clip.id) }
+    }
+
+    private func toggleBookmark() {
+        Haptics.light()
+        withAnimation(.snappy) { _ = app.toggleFavorite(clip.id) }
     }
 
     private func railButton(_ system: String, tint: Color, label: String,
@@ -108,22 +176,31 @@ struct ShortsRail: View {
             Haptics.selection()
             action()
         } label: {
-            Group {
-                if let sizeState {
-                    VideoSizeGlyph(expanded: sizeState, size: 18)
-                } else {
-                    Image(systemName: system)
-                        .font(.system(size: 18, weight: .semibold))
+            controlChrome(
+                Group {
+                    if let sizeState {
+                        VideoSizeGlyph(expanded: sizeState, size: iconSize)
+                    } else {
+                        Image(systemName: system)
+                            .font(.system(size: iconSize, weight: expanded ? .semibold : .medium))
+                    }
                 }
-            }
                 .foregroundStyle(tint)
                 .contentTransition(.symbolEffect(.replace))
-                .frame(width: 42, height: 42)
-                .contentShape(Rectangle())
-                .modifier(VideoControlSurface())
+            )
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
+    }
+
+    @ViewBuilder
+    private func controlChrome(_ label: some View) -> some View {
+        let target = label.frame(width: controlSize, height: controlSize).contentShape(Rectangle())
+        if expanded {
+            target.modifier(VideoControlSurface())
+        } else {
+            target
+        }
     }
 }
 
@@ -224,6 +301,7 @@ struct ShortsFooter: View {
     var onPicture: Bool = true
     var sourceMark: String = "Shorts"
     var showsSourceMark: Bool = true
+    var inlineClock: Bool = false
 
     private var ink: Color { onPicture ? .white : .primary }
     private var activeInk: Color { onPicture ? .videoControlAccent : .designOrange }
@@ -234,32 +312,30 @@ struct ShortsFooter: View {
     }
 
     var body: some View {
-        VStack(spacing: 6) {
-            GeometryReader { proxy in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(ink.opacity(0.22))
-                    Capsule()
-                        .fill(activeInk)
-                        .frame(width: max(3, proxy.size.width * progress))
+        Group {
+            if inlineClock {
+                HStack(spacing: 8) {
+                    ShortsClock(clip: clip, player: player, onPicture: onPicture)
+                        .fixedSize(horizontal: true, vertical: false)
+                    progressBar
                 }
-            }
-            .frame(height: 3)
-
-            HStack {
-                Text("\(formatClock(player?.currentTime ?? 0)) / \(formatClock(player?.duration ?? clip.durationSec))")
-                    .font(.caption2.weight(.semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(ink.opacity(0.8))
-                Spacer(minLength: 8)
-                if showsSourceMark {
-                    HStack(spacing: 4) {
-                        Image(systemName: "play.rectangle.fill")
-                            .font(.system(size: 12, weight: .bold))
-                        Text(sourceMark)
-                            .font(.caption.weight(.heavy))
+            } else {
+                VStack(spacing: 6) {
+                    progressBar
+                    HStack {
+                        ShortsClock(clip: clip, player: player, onPicture: onPicture)
+                        Spacer(minLength: 8)
+                        if showsSourceMark {
+                            HStack(spacing: 4) {
+                                Image(systemName: "play.rectangle.fill")
+                                    .font(.system(size: 12, weight: .bold))
+                                Text(sourceMark)
+                                    .font(.caption.weight(.heavy))
+                            }
+                            .foregroundStyle(ink.opacity(0.85))
+                            .accessibilityLabel(sourceMark == "Shorts" ? "YouTube Shorts" : "YouTube")
+                        }
                     }
-                    .foregroundStyle(ink.opacity(0.85))
-                    .accessibilityLabel(sourceMark == "Shorts" ? "YouTube Shorts" : "YouTube")
                 }
             }
         }
@@ -272,6 +348,37 @@ struct ShortsFooter: View {
             }
         }
         .allowsHitTesting(false)
+    }
+
+    private var progressBar: some View {
+        GeometryReader { proxy in
+            ZStack(alignment: .leading) {
+                Capsule().fill(ink.opacity(0.22))
+                Capsule()
+                    .fill(activeInk)
+                    .frame(width: min(proxy.size.width, max(3, proxy.size.width * progress)))
+            }
+        }
+        .frame(height: 3)
+    }
+}
+
+struct ShortsClock: View {
+    let clip: Clip
+    let player: (any ClipPlayer)?
+    let onPicture: Bool
+
+    var body: some View {
+        let elapsed = formatClock(player?.currentTime ?? 0)
+        let duration = formatClock(player?.duration ?? clip.durationSec)
+        Text("\(elapsed) / \(duration)")
+            .font(.caption2.weight(.semibold))
+            .monospacedDigit()
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
+            .foregroundStyle((onPicture ? Color.white : Color.primary).opacity(0.8))
+            .accessibilityLabel("Playback time")
+            .accessibilityValue("\(elapsed) of \(duration)")
     }
 }
 

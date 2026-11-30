@@ -30,7 +30,6 @@ struct OnboardingFeedDemoView: View {
                                     showsChannelRow: true,
                                     immersiveFeed: true,
                                     videoExpanded: videoExpanded,
-                                    showsTheaterControls: showsTheaterControls,
                                     onTheaterPresentationChange: { theaterOptionsPresented = $0 },
                                     onToggleVideoSize: {
                                         Haptics.selection()

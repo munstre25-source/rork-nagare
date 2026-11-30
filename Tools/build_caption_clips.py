@@ -25,6 +25,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from catalog_word_definitions import enrich_tokens
 
 ROOT = Path(__file__).resolve().parents[1]
 DICT_PATH = ROOT / "ios-nagare" / "Jojo" / "Resources" / "Dictionary.json"
@@ -51,7 +52,6 @@ POS_MAP = {
     "接続詞": "conjunction", "連体詞": "adjective", "接頭辞": "prefix", "接尾辞": "suffix",
     "補助記号": "punct", "記号": "punct", "空白": "punct",
 }
-GRAMMAR_POS = {"particle", "auxiliary"}
 # Caption annotations that are not speech: [音楽], (笑), ♪, speaker tags like （あいり）.
 NOISE_RE = re.compile(r"\[[^\]]*\]|［[^］]*］|[（(][^）)]{0,12}[）)]|[♪♫♬]|^[^\s：:]{1,10}[：:]")
 CJK_RE = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff々ー]")
@@ -312,13 +312,12 @@ def tokenize(text: str, dictionary: dict) -> list[dict]:
                 "definitions": defs[:3],
                 "ja_definitions": (entry or {}).get("ja_definitions") or [],
                 "jlpt": (entry or {}).get("jlpt"),
-                # Untranslated names stay plain text; grammar words get the app's local notes.
-                "tappable": not punct and (bool(defs) or pos in GRAMMAR_POS),
+                "tappable": not punct,
                 "baseForm": base_form,
                 "baseReading": base_reading,
                 "baseRomaji": rough_romaji(base_reading or base_form) if base_form else None,
             })
-        return tokens
+        return enrich_tokens(tokens, dictionary)
 
     # Fallback: split on punctuation / particles-ish boundaries.
     parts = re.findall(r"[\u3040-\u30ff\u4e00-\u9fff々ー]+|[^\s]", text)
@@ -338,12 +337,12 @@ def tokenize(text: str, dictionary: dict) -> list[dict]:
             "definitions": defs[:3],
             "ja_definitions": (entry or {}).get("ja_definitions") or [],
             "jlpt": (entry or {}).get("jlpt"),
-            "tappable": bool(defs) and not punct,
+            "tappable": not punct,
             "baseForm": None,
             "baseReading": None,
             "baseRomaji": None,
         })
-    return tokens
+    return enrich_tokens(tokens, dictionary)
 
 
 def match_english(ja_cue: dict, en_cues: list[dict]) -> str:

@@ -64,9 +64,11 @@ struct VocabView: View {
     @State private var savedFilter: VocabSavedFilter = .all
     @State private var reviewSession: ReviewSessionConfig?
     @State private var showDeckBuilder: Bool = false
+    @State private var editingDeckLimit: DeckLimitTarget?
     @State private var showFilters: Bool = false
     @State private var buildDeckAfterFilters = false
     @State private var showClipSearch = false
+    @State private var showSavedSentences = false
     @State private var path: [String] = []
     var tabBarHidden: Binding<Bool> = .constant(false)
 
@@ -206,6 +208,12 @@ struct VocabView: View {
 
                     OrangePillBar(items: VocabSection.allCases, selection: $section, title: \.rawValue)
 
+                    if section == .mine {
+                        Button("Saved sentences", systemImage: "text.book.closed") { showSavedSentences = true }
+                            .font(.subheadline.weight(.semibold))
+                            .frame(minHeight: 44)
+                    }
+
                     switch section {
                     case .learn: learnSection
                     case .mine: myWordsSection
@@ -232,8 +240,14 @@ struct VocabView: View {
         .sheet(isPresented: $showClipSearch) {
             SearchView(initialQuery: query.trimmingCharacters(in: .whitespacesAndNewlines))
         }
+        .sheet(isPresented: $showSavedSentences) {
+            SavedSentencesView()
+        }
         .sheet(isPresented: $showDeckBuilder) {
             CustomDeckBuilder()
+        }
+        .sheet(item: $editingDeckLimit) { target in
+            DeckLimitSheet(target: target)
         }
         .sheet(isPresented: $showFilters, onDismiss: {
             if buildDeckAfterFilters {
@@ -535,6 +549,12 @@ struct VocabView: View {
     private var myWordsSection: some View {
         VStack(alignment: .leading, spacing: 18) {
             decksSection
+            NavigationLink {
+                KanaWritingBrowser()
+            } label: {
+                DeckRow(title: "Writing practice", subtitle: "Hiragana and katakana", symbol: "pencil.line")
+            }
+            .buttonStyle(PressableStyle())
             if words.isEmpty {
                 emptyVocab
             } else if filtered.isEmpty {
@@ -626,14 +646,10 @@ struct VocabView: View {
             VStack(spacing: 10) {
                 ForEach(decks) { deck in
                     let matching = deckWords(deck)
-                    Button {
-                        startReview(matching, title: deck.name)
-                    } label: {
-                        DeckRow(title: deck.name, subtitle: "\(matching.count) words · \(deck.filterKind == "channel" ? "Channel" : "Topic")", symbol: deck.filterKind == "channel" ? "person.crop.square" : "square.grid.2x2")
-                    }
-                    .buttonStyle(PressableStyle())
-                    .disabled(matching.isEmpty)
-                    .contextMenu {
+                    let deckID = "custom:\(deck.filterKind):\(deck.filterValue)"
+                    let symbol = deck.importedWordKeys != nil ? "tray.and.arrow.down"
+                        : (deck.filterKind == "channel" ? "person.crop.square" : "square.grid.2x2")
+                    deckReviewRow(title: deck.name, deckID: deckID, words: matching, symbol: symbol) {
                         Button(role: .destructive) {
                             app.context.delete(deck)
                             app.save()
@@ -643,12 +659,8 @@ struct VocabView: View {
                 ForEach(["N5", "N4", "N3", "N2", "N1"], id: \.self) { level in
                     let levelWords = words.filter { $0.jlpt == level }
                     if !levelWords.isEmpty {
-                        Button {
-                            startReview(levelWords, title: "JLPT \(level)")
-                        } label: {
-                            DeckRow(title: "JLPT \(level)", subtitle: "\(levelWords.count) words", symbol: "graduationcap")
-                        }
-                        .buttonStyle(PressableStyle())
+                        deckReviewRow(title: "JLPT \(level)", deckID: "jlpt:\(level)", words: levelWords,
+                                      symbol: "graduationcap") {}
                     }
                 }
             }
@@ -678,9 +690,46 @@ struct VocabView: View {
     }
 
     private func deckWords(_ deck: CustomDeck) -> [SavedWord] {
-        words.filter { word in
+        if let keys = deck.importedWordKeys {
+            let membership = Set(keys)
+            return words.filter { membership.contains($0.key) }
+        }
+        return words.filter { word in
             guard let clip = app.clip(id: word.contextClipId) else { return false }
             return deck.filterKind == "channel" ? clip.channelName == deck.filterValue : clip.category == deck.filterValue
+        }
+    }
+
+    private func deckReviewRow<Actions: View>(title: String, deckID: String, words: [SavedWord], symbol: String,
+                                              @ViewBuilder actions: () -> Actions) -> some View {
+        let remaining = app.deckCardsRemaining(deckID)
+        let limit = min(10, remaining ?? 10)
+        let due = ReviewQueue.session(in: words, limit: limit)
+        let cards = due.isEmpty ? Array(words.prefix(limit)) : due
+        let wordCount = words.count == 1 ? "1 word" : "\(words.count) words"
+        return HStack(spacing: 0) {
+            Button {
+                Haptics.medium()
+                reviewSession = ReviewSessionConfig(title: title, keys: cards.map(\.key), deckID: deckID)
+            } label: {
+                DeckRow(title: title,
+                        subtitle: remaining.map { "\(wordCount) · \($0) left today" } ?? wordCount,
+                        symbol: symbol)
+            }
+            .buttonStyle(PressableStyle())
+            .disabled(cards.isEmpty)
+
+            Menu {
+                Button("Daily card limit", systemImage: "number") {
+                    editingDeckLimit = DeckLimitTarget(id: deckID, title: title)
+                }
+                actions()
+            } label: {
+                Image(systemName: "ellipsis")
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Options for \(title)")
         }
     }
 
@@ -693,6 +742,49 @@ struct VocabView: View {
         guard !capped.isEmpty else { return }
         Haptics.medium()
         reviewSession = ReviewSessionConfig(title: title, keys: capped)
+    }
+}
+
+private struct DeckLimitTarget: Identifiable {
+    let id: String
+    let title: String
+}
+
+private struct DeckLimitSheet: View {
+    let target: DeckLimitTarget
+    @Environment(AppModel.self) private var app
+    @Environment(\.dismiss) private var dismiss
+    @State private var limited = false
+    @State private var limit = 10
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section(target.title) {
+                    Toggle("Limit cards per day", isOn: $limited)
+                    if limited {
+                        Stepper("\(limit) cards per day", value: $limit, in: 1...200)
+                    }
+                }
+            }
+            .navigationTitle("Daily card limit")
+            .navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                let saved = app.deckCardLimit(target.id)
+                limited = saved != nil
+                limit = saved ?? 10
+            }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        app.setDeckCardLimit(limited ? limit : nil, for: target.id)
+                        dismiss()
+                    }
+                }
+            }
+        }
+        .presentationDetents([.medium])
     }
 }
 
@@ -714,6 +806,7 @@ struct VocabRow: View {
                         .foregroundStyle(.secondary)
                 }
                 Text(word.surface)
+                    .vocabularyUnderline(app.vocabularyMark(for: word).encounter, light: JojoPalette.scheme == .light)
                     .font(JojoFont.jp(22, bold: true, relativeTo: .title3))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
@@ -858,7 +951,9 @@ struct VocabStatusRow: View {
                             Text(word.primaryReading).font(JojoFont.jp(12, relativeTo: .caption))
                                 .foregroundStyle(.secondary)
                         }
-                        Text(word.surface).font(JojoFont.jp(20, bold: true, relativeTo: .title3))
+                        Text(word.surface)
+                            .vocabularyUnderline(app.vocabularyMark(for: word).encounter, light: JojoPalette.scheme == .light)
+                            .font(JojoFont.jp(20, bold: true, relativeTo: .title3))
                             .foregroundStyle(.primary).lineLimit(1).minimumScaleFactor(0.7)
                         if app.profile.showRomaji, !word.romaji.isEmpty {
                             Text(word.romaji).font(.caption).foregroundStyle(.secondary).lineLimit(1)

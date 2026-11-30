@@ -23,11 +23,11 @@ nonisolated enum CoachSurface: Equatable, Sendable {
 nonisolated enum TourStep: Int, CaseIterable, Sendable, Codable {
     // Keep the original raw values stable for tours persisted by older builds.
     case discover = 0, watch = 1, understand = 2, learn = 3, practice = 4, returnTomorrow = 5
-    case explore = 6, library = 7, profile = 8, settings = 9
+    case explore = 6, library = 7, profile = 8, settings = 9, studyTools = 10
 
     static let allCases: [TourStep] = [
         .discover, .watch, .understand, .learn, .practice,
-        .explore, .library, .profile, .settings, .returnTomorrow,
+        .explore, .library, .profile, .settings, .studyTools, .returnTomorrow,
     ]
 
     var sequenceIndex: Int { Self.allCases.firstIndex(of: self) ?? 0 }
@@ -40,7 +40,7 @@ nonisolated enum TourStep: Int, CaseIterable, Sendable, Codable {
     var requiredSurface: CoachSurface? {
         switch self {
         case .settings: .profile
-        case .returnTomorrow: nil
+        case .studyTools, .returnTomorrow: nil
         default: .feed
         }
     }
@@ -55,7 +55,7 @@ nonisolated enum TourStep: Int, CaseIterable, Sendable, Codable {
         case .library: .library
         case .profile: .profileDock
         case .settings: .settings
-        case .returnTomorrow: .vocabDock
+        case .studyTools, .returnTomorrow: .vocabDock
         }
     }
 
@@ -70,6 +70,7 @@ nonisolated enum TourStep: Int, CaseIterable, Sendable, Codable {
         case .library: "Library"
         case .profile: "Progress"
         case .settings: "Make it yours"
+        case .studyTools: "Study tools"
         case .returnTomorrow: "Come back"
         }
     }
@@ -85,6 +86,7 @@ nonisolated enum TourStep: Int, CaseIterable, Sendable, Codable {
         case .library: "Keep the clips you care about"
         case .profile: "See your progress grow"
         case .settings: "Tune Jojo to how you learn"
+        case .studyTools: "Go deeper in Vocab"
         case .returnTomorrow: "Your words wait here"
         }
     }
@@ -99,7 +101,8 @@ nonisolated enum TourStep: Int, CaseIterable, Sendable, Codable {
         case .explore: "Switch to Explore for search, grammar, speaking scenes, JLPT paths, and your own videos."
         case .library: "Watched, liked, saved, and Watch Later clips all live behind this button."
         case .profile: "Open Profile for your streak, activity, achievements, mastery, and learning history."
-        case .settings: "The gear holds subtitles, glow, playback, reminders, exports, goals, and account controls."
+        case .settings: "Use the gear to size portrait subtitles and import words from a list, CSV, or Anki deck."
+        case .studyTools: "Review decks at your own pace, get kanji readings and stroke order, or practice writing."
         case .returnTomorrow: "Open Vocab for a quick review tomorrow. A few minutes a day is plenty."
         }
     }

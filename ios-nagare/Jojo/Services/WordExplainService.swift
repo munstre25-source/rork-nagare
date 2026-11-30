@@ -35,6 +35,7 @@ actor WordExplainService {
     private let api: SupabaseAPI
     private let lexicon: LocalLexicon
     private var memoryCache: [String: Data] = [:]
+    private var checkedEnglishKeys: Set<String> = []
     /// Actor reentrancy can otherwise start the same paid request twice while the first
     /// caller is awaiting URLSession. Every identical key shares one task.
     private var inFlight: [String: Task<Data, Error>] = [:]
@@ -74,15 +75,14 @@ actor WordExplainService {
     }
 
     func lookup(token: Token, sentence: String, appUserId: String) async -> LookupOutcome {
-        if let instant = lexicon.instantExplanation(for: token), instant.hasMeaning {
-            return LookupOutcome(explanation: instant, newCache: nil)
-        }
+        var fallback = lexicon.instantExplanation(for: token) ?? .fallback(for: token)
+        if fallback.hasEnglishMeaning { return LookupOutcome(explanation: fallback, newCache: nil) }
         let key = Self.lookupKey(for: token, sentence: sentence)
         if let cached = memoryCache[key], let decoded = Self.decodeLookup(cached, token: token, source: .cache) {
-            return LookupOutcome(explanation: decoded, newCache: nil)
+            fallback = decoded.fillingMissingDefinitions(from: fallback)
         }
-        guard api.isConfigured else {
-            return LookupOutcome(explanation: .fallback(for: token), newCache: nil)
+        guard !fallback.hasEnglishMeaning, api.isConfigured, !checkedEnglishKeys.contains(key) else {
+            return LookupOutcome(explanation: fallback, newCache: nil)
         }
         let started = Date()
         do {
@@ -95,13 +95,15 @@ actor WordExplainService {
             )
             logCall(started: started, status: "ok")
             guard let decoded = Self.decodeLookup(data, token: token, source: .live) else {
-                return LookupOutcome(explanation: .fallback(for: token), newCache: nil)
+                return LookupOutcome(explanation: fallback, newCache: nil)
             }
+            checkedEnglishKeys.insert(key)
             memoryCache[key] = data
-            return LookupOutcome(explanation: decoded, newCache: CachePayload(key: key, kind: "lookup", data: data))
+            return LookupOutcome(explanation: decoded.fillingMissingDefinitions(from: fallback),
+                                 newCache: CachePayload(key: key, kind: "lookup", data: data))
         } catch {
             logCall(started: started, status: statusLabel(error))
-            return LookupOutcome(explanation: .fallback(for: token), newCache: nil)
+            return LookupOutcome(explanation: fallback, newCache: nil)
         }
     }
 

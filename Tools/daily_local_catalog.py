@@ -9,17 +9,20 @@ import json
 import re
 import subprocess
 import sys
+import uuid
 import urllib.error
 from pathlib import Path
 
 from authorized_media import AuthorizedMedia
 from catalog_inventory import write_json
+from catalog_word_definitions import enrich_clip
 from publish_reviewed_local import reviewed_clip
 from repair_word_timing_catalog import ROOT, configuration, request_json
 from repair_word_timing_local import maintenance_headers
 
-DEFAULT_REPORT = ROOT / "ios-nagare/reports/archive-queue-20261110.json"
-PUBLISH_BATCH_SIZE = 5
+DEFAULT_REPORT = ROOT / "ios-nagare/reports/archive-queue-expanded-20261114.json"
+PUBLISH_BATCH_SIZE = 20
+SOURCE_REGISTRATION_BATCH_SIZE = 12
 QUOTA_REASONS = ("quotaExceeded", "dailyLimitExceeded")
 
 
@@ -41,6 +44,17 @@ def public_catalog(base, anon):
 
 def publish_batch(base, headers, clips, candidates):
     """Only called after the existing operator-review checks."""
+    ready = []
+    held = []
+    for clip in clips:
+        missing = enrich_clip(clip)
+        if missing:
+            held.append({"id": clip["id"], "reason": "word_definitions", "missingWordDefinitions": missing})
+        else:
+            ready.append(clip)
+    if not ready:
+        return dict(accepted=0, ids=[], rejected=held)
+    clips = ready
     videos = sorted({c["video_id"] for c in clips})
     metadata = request_json(
         base + "/functions/v1/catalog-inventory",
@@ -55,32 +69,31 @@ def publish_batch(base, headers, clips, candidates):
             approved[candidate["channel_id"]] = candidate
     if not approved:
         return dict(
-            accepted=0, ids=[], rejected=[dict(reason="source_metadata_unavailable")]
+            accepted=0, ids=[], rejected=[*held, dict(reason="source_metadata_unavailable")]
         )
     endpoint = base + "/functions/v1/ingest-local-clips"
-    response = request_json(
-        endpoint,
-        headers,
-        {
-            "action": "register",
-            "sources": [
-                dict(
-                    channel_id=channel_id,
-                    name=v["channel_name"],
-                    category=v["category"],
-                )
-                for channel_id, v in approved.items()
-            ],
-        },
-    )
-    if any(
-        any(reason in r.get("detail", "") for reason in QUOTA_REASONS)
-        for r in response["sources"]
-    ):
-        raise RuntimeError("youtube_quota_exhausted")
-    registered = {
-        x["channel_id"] for x in response["sources"] if x["status"] == "resolved"
-    }
+    sources = [
+        dict(channel_id=channel_id, name=v["channel_name"], category=v["category"])
+        for channel_id, v in approved.items()
+    ]
+    registered = set()
+    for start in range(0, len(sources), SOURCE_REGISTRATION_BATCH_SIZE):
+        response = request_json(
+            endpoint,
+            headers,
+            {
+                "action": "register",
+                "sources": sources[start : start + SOURCE_REGISTRATION_BATCH_SIZE],
+            },
+        )
+        if any(
+            any(reason in r.get("detail", "") for reason in QUOTA_REASONS)
+            for r in response["sources"]
+        ):
+            raise RuntimeError("youtube_quota_exhausted")
+        registered.update(
+            x["channel_id"] for x in response["sources"] if x["status"] == "resolved"
+        )
     publishable = [
         c
         for c in clips
@@ -91,9 +104,10 @@ def publish_batch(base, headers, clips, candidates):
     ]
     if not publishable:
         return dict(
-            accepted=0, ids=[], rejected=[dict(reason="source_registration_incomplete")]
+            accepted=0, ids=[], rejected=[*held, dict(reason="source_registration_incomplete")]
         )
-    return request_json(endpoint, headers, {"clips": publishable}, timeout=180)
+    result = request_json(endpoint, headers, {"clips": publishable}, timeout=180)
+    return {**result, "rejected": [*held, *result.get("rejected", [])]}
 
 
 def write_source_queue(root, candidates, media, live_videos, reviews):
@@ -152,6 +166,7 @@ def prepare_public_audio(args, root, queue, result):
     )
     drafts = root / "drafts"
     cache = getattr(args, "public_audio_cache", None) or root / "audio"
+    run_id = uuid.uuid4().hex
     subprocess.run(
         [
             sys.executable,
@@ -166,11 +181,16 @@ def prepare_public_audio(args, root, queue, result):
             "--resegment", "--salvage-excerpt",
             "--per-channel", str(count),
             "--limit", str(count),
+            "--run-id", run_id,
         ],
         check=True,
     )
     summaries = json.loads((drafts / "summary.json").read_text())
-    by_id = {row["video_id"]: row for row in summaries}
+    by_id = {
+        row["video_id"]: row
+        for row in summaries
+        if row.get("runId") == run_id
+    }
     for video in selected:
         row = by_id.get(video["video_id"])
         if row is None:

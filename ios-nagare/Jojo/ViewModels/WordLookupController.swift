@@ -83,7 +83,7 @@ final class WordLookupController {
     }
 
     func select(token: Token, tokenIndex: Int, lineIndex: Int, clip: Clip, app: AppModel) {
-        guard token.tappable else { return }
+        guard token.isDictionaryWord else { return }
         Haptics.light()
         lookupTask?.cancel()
         isLoadingMeaning = false
@@ -105,10 +105,11 @@ final class WordLookupController {
         deferredSave = false
         if previewOnly {
             occurrenceCount = 1
-        } else if grammarOnly, app.wordState(for: token) == nil {
+        } else if (grammarOnly || !token.tappable), app.wordState(for: token) == nil {
             // Preview first — learner taps Save if they want it in Vocab.
             deferredSave = true
             occurrenceCount = 0
+            app.recordVocabularyEncounter(token)
         } else {
             occurrenceCount = app.recordTap(token: token, explanation: instant, clip: clip, lineIndex: lineIndex)
         }
@@ -122,7 +123,7 @@ final class WordLookupController {
         if context == nil {
             context = Self.offlineContext(for: newSelection, app: app)
         }
-        guard !instant.hasMeaning, !offlineOnly, !previewOnly else { return }
+        guard !instant.hasEnglishMeaning, !offlineOnly, !previewOnly else { return }
         isLoadingMeaning = true
         let service = app.explainService
         let userId = app.purchases.appUserId
@@ -131,9 +132,10 @@ final class WordLookupController {
             let outcome = await service.lookup(token: token, sentence: sentence, appUserId: userId)
             guard !Task.isCancelled, let self, self.selection == newSelection else { return }
             self.isLoadingMeaning = false
-            self.explanation = outcome.explanation
+            let explanation = outcome.explanation.fillingMissingDefinitions(from: instant)
+            self.explanation = explanation
             app?.persistCache(outcome.newCache)
-            app?.updateDefinitions(for: token, with: outcome.explanation)
+            app?.updateDefinitions(for: token, with: explanation)
             if self.context?.isFallback == true, let app {
                 self.context = Self.offlineContext(for: newSelection, app: app)
             }

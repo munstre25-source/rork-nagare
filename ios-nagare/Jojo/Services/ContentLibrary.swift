@@ -8,7 +8,17 @@ nonisolated enum ContentLibrary {
     }
 
     static func loadDictionary() -> [String: DictionaryEntry] {
-        decode([String: DictionaryEntry].self, resource: "Dictionary") ?? [:]
+        let common = decode([String: DictionaryEntry].self, resource: "Dictionary") ?? [:]
+        let catalog = decode([String: DictionaryEntry].self, resource: "CatalogGlosses") ?? [:]
+        return common.merging(catalog) { established, _ in established }
+    }
+
+    static var englishDictionaryURL: URL? {
+        resourceURL("EnglishDictionary", fileExtension: "sqlite")
+    }
+
+    static var englishNameDictionaryURL: URL? {
+        resourceURL("EnglishNameDictionary", fileExtension: "sqlite")
     }
 
     static func loadSeedVocab() -> [SeedVocabEntry] {
@@ -29,10 +39,10 @@ nonisolated enum ContentLibrary {
     }
 
     /// `Bundle.main` in a hosted unit test is the test bundle. The app bundle still holds the JSON.
-    private static func resourceURL(_ resource: String) -> URL? {
+    private static func resourceURL(_ resource: String, fileExtension: String = "json") -> URL? {
         let bundles = [Bundle.main, Bundle(for: ContentBundleLocator.self)]
         for bundle in bundles {
-            if let url = bundle.url(forResource: resource, withExtension: "json") {
+            if let url = bundle.url(forResource: resource, withExtension: fileExtension) {
                 return url
             }
         }

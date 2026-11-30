@@ -16,67 +16,80 @@ nonisolated enum TokenVisualState: Sendable {
     case normal, spoken, selected
 }
 
-/// A three-tier word: furigana (only above kanji), surface, romaji. Always at least 44pt tall and wide.
-/// Hierarchy: mastery-coloured Japanese (amber→green), muted readings, POS underlines,
-/// green spoken cursor, accent tap selection. The selected glow level applies to every word.
+extension VerticalAlignment {
+    private enum KaraokeBaseline: AlignmentID {
+        static func defaultValue(in context: ViewDimensions) -> CGFloat {
+            context[.firstTextBaseline]
+        }
+    }
+
+    static let karaokeBaseline = VerticalAlignment(KaraokeBaseline.self)
+}
+
+/// A three-tier word: furigana (only above kanji), surface, romaji.
+/// Vocabulary, selection and playback are painted independently around the Japanese surface.
 struct TokenView: View {
     let token: Token
-    let state: TokenVisualState
-    let isLookedUp: Bool
-    var familiarity: SRSState? = nil
+    let isSelected: Bool
+    let isSpoken: Bool
+    let encounter: VocabularyEncounter
     var highlight: Bool = false
     var pulse: Bool = false
     var tooltip: String?
     var showFurigana: Bool = true
     var showRomaji: Bool = true
-    var tapEnabled: Bool = true
-    /// Feed karaoke keeps word lookup available even when profile-wide taps are disabled.
-    var forceWordTaps: Bool = false
     /// Full immersion keeps the Japanese quiet while retaining the spoken cursor and lookup.
     var minimalStyling: Bool = false
     var stablePlaybackHighlight: Bool = false
-    var playbackCompleted: Bool = false
+    var reservesFuriganaSpace = false
     var lightPaper: Bool = false
     let onTap: () -> Void
 
     @Environment(AppModel.self) private var app
     @Environment(\.spokenTokenNamespace) private var spokenNamespace
     @Environment(\.karaokeOnPicture) private var onPicture
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.amberImmersionKaraoke) private var amberImmersionKaraoke
+    @Environment(\.portraitKaraokeSize) private var portraitKaraokeSize
+    @Environment(\.smallKaraokePointSize) private var smallKaraokePointSize
     @AppStorage(PlayerPrefs.immersionTextPaletteKey) private var immersionTextPalette = ImmersionTextPalette.warmAmber.rawValue
     // JojoFont.jp applies Dynamic Type; its input must be the unscaled base size.
     // Regular weight (not Bold) keeps karaoke neat like immersion reference screens.
     private static let furiganaSize: CGFloat = 9
     private static let wordSize: CGFloat = 22
-    @ScaledMetric(relativeTo: .caption2) private var romajiSize: CGFloat = 10
-    @State private var tapBounce: Bool = false
+    @ScaledMetric(relativeTo: .caption2) private var romajiSize: CGFloat = 11
+    @ScaledMetric(relativeTo: .caption2) private var overlayRomajiSize: CGFloat = 10
+    @ScaledMetric(relativeTo: .caption2) private var smallRomajiSize = KaraokeSizePreset.smallRomajiSize
+    @State private var studySurfaceHeight: CGFloat = 0
 
-    private var contrastWord: Bool { amberImmersionKaraoke && !token.isPunctuation }
-    private var isTappable: Bool {
-        let hasText = !token.surface.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        return token.tappable || (forceWordTaps && hasText && !token.isPunctuation)
+    private var isTappable: Bool { token.isDictionaryWord }
+    private var classicOnPicture: Bool { onPicture && !amberImmersionKaraoke }
+    private var usesStudyStyling: Bool { stablePlaybackHighlight && !classicOnPicture }
+    private var surfaceFontSize: CGFloat {
+        if !usesStudyStyling { return Self.wordSize }
+        return smallKaraokePointSize ?? portraitKaraokeSize?.surfaceSize ?? (onPicture ? 23 : 27)
     }
-    private var picturePalette: ImmersionTextPalette? {
-        // Preserve the original portrait immersion in Classic: words remain unboxed
-        // with their familiar underline/cursor styling. Palettes belong to Amber Contrast.
-        guard onPicture, amberImmersionKaraoke else { return nil }
-        return ImmersionTextPalette(rawValue: immersionTextPalette) ?? .warmAmber
+    private var usesVocabularyCapsule: Bool { onPicture && amberImmersionKaraoke && isTappable }
+    private var onLightPaper: Bool { !onPicture && (lightPaper || colorScheme == .light) }
+    private var encountered: Bool { encounter.hasEncountered }
+    private var underlineColor: Color { VocabularyInk.underline(encountered: encountered, onLightPaper: onLightPaper) }
+    private var readingColor: Color {
+        usesStudyStyling && !onPicture ? .immersionReading : VocabularyInk.reading(onLightPaper: onLightPaper)
     }
-    private var readingShadow: Color { contrastWord ? .black.opacity(0.85) : .clear }
-
+    private var readingShadow: Color { onPicture ? .black.opacity(0.85) : .clear }
+    private var overlayGlow: Color {
+        let palette = ImmersionTextPalette(rawValue: immersionTextPalette) ?? .warmAmber
+        return Color(hex: palette.hex)
+    }
     var body: some View {
-        if isTappable && tapEnabled {
-            Button {
-                withAnimation(Motion.tapBounce) { tapBounce = true }
-                onTap()
-                Task {
-                    try? await Task.sleep(for: .milliseconds(180))
-                    withAnimation(Motion.tapBounce) { tapBounce = false }
-                }
-            } label: { content }
-                .buttonStyle(PressableStyle())
+        if isTappable {
+            Button(action: onTap) { content }
+                .buttonStyle(.plain)
                 .accessibilityLabel(accessibilityText)
-                .accessibilityHint("Explains the word and adds it to your flashcards")
+                .accessibilityValue(isSpoken ? "Current word" : "")
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+                .accessibilityHint("Opens the dictionary card")
         } else {
             content
                 .accessibilityLabel(accessibilityText)
@@ -85,28 +98,32 @@ struct TokenView: View {
     }
 
     private var content: some View {
-        VStack(spacing: 1) {
-            rubyRow
-                .padding(.horizontal, isTappable ? 5 : 0)
-                .padding(.vertical, 1)
-                .background { wordBackground }
-                .overlay { spokenOutline }
-                .overlay(alignment: .bottom) { underline }
-                .textGlow(activeGlowColor, level: activeGlowLevel, boosted: state == .spoken || pulse)
-            if showRomaji {
+        VStack(spacing: usesStudyStyling && !onPicture ? 3 : 1) {
+            if usesStudyStyling {
+                studyRubyRow
+            } else {
+                rubyRow
+                    .padding(.horizontal, isTappable ? 5 : 0)
+                    .padding(.vertical, 1)
+                    .background { wordBackground }
+                    .overlay { spokenOutline }
+                    .overlay(alignment: .bottom) { underline }
+                    .textGlow(activeGlowColor, level: activeGlowLevel, boosted: isSpoken || pulse)
+            }
+            if showRomaji && (onPicture || !usesStudyStyling || !token.isPunctuation) {
                 Text(token.romaji.isEmpty ? " " : token.romaji)
-                    .font(.system(size: romajiSize, weight: .regular))
-                    .foregroundStyle(readingColor.opacity(onPicture ? 0.78 : 0.85))
+                    .font(romajiFont)
+                    .foregroundStyle(readingColor)
                     .shadow(color: readingShadow, radius: 2, y: 1)
-                    .textGlow(activeGlowColor, level: activeGlowLevel, boosted: state == .spoken || pulse)
+                    .textGlow(activeGlowColor, level: activeGlowLevel, boosted: isSpoken || pulse)
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)
             }
         }
-        .frame(minWidth: isTappable ? 40 : 8, minHeight: 40)
+        .frame(minWidth: usesStudyStyling && !onPicture ? (isTappable ? 28 : 4) : (isTappable ? 40 : 8),
+               minHeight: usesStudyStyling && !onPicture ? (portraitKaraokeSize?.minimumRowHeight ?? 44) : 40,
+               alignment: usesStudyStyling && !onPicture ? .top : .center)
         .contentShape(Rectangle())
-        // Feed karaoke keeps size stable; only the green outline marks the spoken word.
-        .scaleEffect(pulse || tapBounce || (!stablePlaybackHighlight && state == .spoken) ? 1.04 : 1)
         .overlay(alignment: .top) {
             if let tooltip {
                 Text(tooltip)
@@ -124,208 +141,140 @@ struct TokenView: View {
                     .allowsHitTesting(false)
             }
         }
-        .animation(stablePlaybackHighlight ? .easeInOut(duration: 0.12) : .spring(response: 0.3, dampingFraction: 0.6), value: state)
-        .animation(.easeOut(duration: 0.2), value: familiarity)
     }
 
+    private var studyRubyRow: some View {
+        rubyRow
+            .padding(.horizontal, isTappable ? (onPicture ? 4 : 2) : 0)
+            .padding(.bottom, 4)
+            .background(alignment: .bottom) {
+                wordBackground.frame(height: studySurfaceHeight > 0 ? studySurfaceHeight + 5 : 0)
+            }
+            .overlay(alignment: .bottom) {
+                spokenOutline.frame(height: studySurfaceHeight > 0 ? studySurfaceHeight + 5 : 0)
+            }
+            .overlay(alignment: .bottom) {
+                if !onPicture { underline.offset(y: -3) }
+            }
+            .onPreferenceChange(KaraokeSurfaceHeight.self) { studySurfaceHeight = $0 }
+    }
     /// Kanji carry their own furigana; okurigana sit beside without a reading overhead.
     private var rubyRow: some View {
-        HStack(alignment: .bottom, spacing: 0) {
+        HStack(alignment: .karaokeBaseline, spacing: 0) {
             ForEach(Array(token.rubySegments.enumerated()), id: \.offset) { _, segment in
-                VStack(spacing: 1) {
-                    if showFurigana {
-                        Text(segment.reading ?? " ")
-                            .font(JojoFont.jp(Self.furiganaSize, relativeTo: .caption2))
+                VStack(spacing: usesStudyStyling && !onPicture ? 2 : 1) {
+                    if showFurigana || (usesStudyStyling && reservesFuriganaSpace) {
+                        Text(showFurigana ? (segment.reading ?? " ") : " ")
+                            .font(JojoFont.jp(usesStudyStyling ? (portraitKaraokeSize == .small ? KaraokeSizePreset.smallFuriganaSize : 11) : Self.furiganaSize,
+                                              relativeTo: .caption2))
                             .foregroundStyle(readingColor)
                             .shadow(color: readingShadow, radius: 2, y: 1)
                             .multilineTextAlignment(.center)
-                            // Let long readings wrap within a constrained token rather
-                            // than truncating them at the karaoke panel's edge.
-                            .lineLimit(nil)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .opacity(segment.reading == nil ? 0 : 1)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.6)
+                            .opacity(showFurigana && segment.reading != nil ? 1 : 0)
                     }
                     Text(segment.text)
-                        .font(JojoFont.jp(Self.wordSize, bold: false, relativeTo: .title3))
-                        .foregroundStyle(japaneseColor)
+                        .font(usesStudyStyling && !onPicture
+                            ? .custom(JojoFont.karaokeSemibold, size: surfaceFontSize, relativeTo: .title3)
+                            : JojoFont.jp(surfaceFontSize, bold: usesStudyStyling, relativeTo: .title3))
+                        .foregroundStyle(VocabularyInk.japanese(onLightPaper: onLightPaper))
                         .shadow(color: onPicture ? .black.opacity(0.45) : .clear, radius: 2, y: 1)
+                        // FlowLayout wraps between words. Keep each surface intact
+                        // even when a long token needs to fit by itself.
                         .lineLimit(1)
-                        .minimumScaleFactor(0.55)
+                        .minimumScaleFactor(0.45)
+                        .alignmentGuide(.karaokeBaseline) { $0[.firstTextBaseline] }
+                        .background {
+                            if usesStudyStyling {
+                                GeometryReader { proxy in
+                                    Color.clear.preference(key: KaraokeSurfaceHeight.self, value: proxy.size.height)
+                                }
+                            }
+                        }
+                        .overlay(alignment: .bottom) {
+                            if usesStudyStyling && onPicture { underline.offset(y: 1) }
+                        }
                 }
             }
         }
     }
 
-    /// Effective mastery for colouring — looked-up-but-unpainted reads as Learning.
-    private var mastery: SRSState? {
-        if let familiarity { return familiarity }
-        if isLookedUp { return .learning }
-        return isTappable ? .new : nil
+    private var romajiFont: Font {
+        if onPicture { return usesStudyStyling ? .caption : .system(size: overlayRomajiSize) }
+        return .system(size: portraitKaraokeSize == .small ? smallRomajiSize : romajiSize)
     }
 
-    @ViewBuilder
     private var wordBackground: some View {
-        if let picturePalette, isTappable {
-            RoundedRectangle(cornerRadius: 7)
-                .fill(Color(hex: picturePalette.hex))
-        } else if contrastWord {
-            RoundedRectangle(cornerRadius: 7)
-                .fill(state == .spoken ? Color(hex: "#F4A340") : Color(hex: "#252525").opacity(0.84))
-        } else {
-        switch state {
-        case .selected:
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(LearningInk.selected.opacity(0.18))
-        case .spoken:
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(LearningInk.spoken.opacity(stablePlaybackHighlight ? 0.1 : 0.16))
-        case .normal:
-            if minimalStyling || mastery == .known || mastery == .easy {
-                Color.clear
-            } else if highlight {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(LearningInk.selected.opacity(0.12))
-            } else if let mastery, mastery != .new {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(LearningInk.mastery(mastery).opacity(0.12))
+        let shape = RoundedRectangle(cornerRadius: usesStudyStyling ? 5 : 7)
+        return ZStack {
+            if usesVocabularyCapsule {
+                shape.fill(Color(hex: "#151515").opacity(0.9))
+                shape.fill(underlineColor.opacity(0.36))
+                    .animation(reduceMotion ? nil : VocabularyInk.encounterAnimation, value: encountered)
             }
+            shape.inset(by: usesVocabularyCapsule ? 2 : 0)
+                .fill(isSelected ? VocabularyInk.selection(onLightPaper: onLightPaper)
+                       : highlight ? VocabularyInk.selection(onLightPaper: onLightPaper).opacity(0.22) : .clear)
+                .animation(reduceMotion ? nil : .easeInOut(duration: isSelected ? 0.12 : 0.15),
+                           value: isSelected)
         }
-        }
+        .shadow(color: usesVocabularyCapsule ? overlayGlow.opacity(app.profile.glow.intensity * 0.22) : .clear,
+                radius: usesVocabularyCapsule ? app.profile.glow.radius * 0.4 : 0)
+        .allowsHitTesting(false)
     }
 
     @ViewBuilder
     private var spokenOutline: some View {
-        if picturePalette != nil, isTappable, (state == .spoken || state == .selected) {
-            RoundedRectangle(cornerRadius: 7)
-                .strokeBorder(Color.white, lineWidth: 1.5)
-        } else if contrastWord {
-            if state == .spoken || state == .selected {
-                RoundedRectangle(cornerRadius: 7)
-                    .strokeBorder(state == .spoken ? Color.white : LearningInk.selected, lineWidth: 1.5)
+        if isSpoken {
+            let outline = RoundedRectangle(cornerRadius: usesStudyStyling ? 5 : 7)
+                .strokeBorder(VocabularyInk.spoken(onLightPaper: onLightPaper), lineWidth: 2)
+            if !stablePlaybackHighlight, let spokenNamespace {
+                outline.matchedGeometryEffect(id: "spokenOutline", in: spokenNamespace)
+                    .allowsHitTesting(false)
+            } else {
+                outline.allowsHitTesting(false)
             }
-        } else {
-        switch state {
-        case .spoken:
-            Group {
-                if !stablePlaybackHighlight, let ns = spokenNamespace {
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .strokeBorder(LearningInk.spoken, lineWidth: 2)
-                        .matchedGeometryEffect(id: "spokenOutline", in: ns)
-                } else {
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .strokeBorder(LearningInk.spoken, lineWidth: stablePlaybackHighlight ? 1.6 : 2)
-                }
-            }
-            .modifier(KaraokeCursorPulse(glowEnabled: app.profile.glow != .off && !stablePlaybackHighlight))
-        case .selected:
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .strokeBorder(LearningInk.selected, lineWidth: 2)
-        case .normal:
-            if !minimalStyling && mastery == .known {
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .strokeBorder(LearningInk.known, lineWidth: 2)
-            } else if !minimalStyling && mastery == .easy {
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .strokeBorder(LearningInk.easy, lineWidth: 1.6)
-            }
-        }
         }
     }
 
     @ViewBuilder
     private var underline: some View {
-        // Underlines carry POS when still New; mastery ink otherwise. Hidden under boxes / known.
-        if contrastWord {
-            EmptyView()
-        } else if minimalStyling, state == .spoken {
-            Capsule()
-                .fill(LearningInk.spoken)
-                .frame(height: 2)
-                .padding(.horizontal, 3)
-                .offset(y: 2)
-        } else if !minimalStyling, isTappable, state == .normal, mastery != .known, mastery != .easy {
+        if isTappable {
             Capsule()
                 .fill(underlineColor)
                 .frame(height: 2)
                 .padding(.horizontal, 3)
                 .offset(y: 2)
-        }
-    }
-
-    private var japaneseColor: Color {
-        if let picturePalette, isTappable {
-            return picturePalette.usesDarkInk ? Color(hex: "#191919") : .white
-        }
-        if contrastWord {
-            return state == .spoken ? Color(hex: "#191919") : Color.white.opacity(playbackCompleted ? 0.8 : 1)
-        }
-        switch state {
-        case .spoken: return LearningInk.spoken
-        case .selected: return LearningInk.selected
-        case .normal:
-            if lightPaper && !isTappable { return Color(hex: "#292929") }
-            guard isTappable && !minimalStyling else { return LearningInk.japanese(onPicture: onPicture) }
-            // Mastery wall stays on paper; portrait bands keep white so bright footage stays readable.
-            return onPicture ? LearningInk.japanese(onPicture: true) : LearningInk.mastery(mastery)
-        }
-    }
-
-    private var readingColor: Color {
-        if let picturePalette, isTappable {
-            return picturePalette.usesDarkInk ? Color.black.opacity(0.58) : Color.white.opacity(0.72)
-        }
-        if contrastWord { return .white }
-        switch state {
-        case .spoken: return (lightPaper ? Color(hex: "#16834A") : LearningInk.spoken).opacity(0.9)
-        case .selected: return (lightPaper ? Color(hex: "#B45B00") : LearningInk.selected).opacity(0.9)
-        case .normal:
-            if lightPaper { return Color(hex: "#777777") }
-            if !onPicture, isTappable, let mastery, mastery != .new {
-                return LearningInk.mastery(mastery).opacity(0.75)
-            }
-            return LearningInk.furigana(onPicture: onPicture)
+                .animation(reduceMotion ? nil : VocabularyInk.encounterAnimation, value: encountered)
+                .allowsHitTesting(false)
         }
     }
 
     private var activeGlowLevel: GlowLevel {
-        switch state {
-        case .spoken, .selected: return app.profile.glow
-        case .normal: return app.profile.fullTextGlow ? app.profile.glow : .off
-        }
+        if usesStudyStyling && !onPicture { return .off }
+        return isSpoken || isSelected || app.profile.fullTextGlow ? app.profile.glow : .off
     }
 
     private var activeGlowColor: Color {
-        // Amber Contrast uses solid word fills, which can hide the theme's usual green
-        // playback halo. Keep the profile glow preference visible with a neutral rim.
-        if contrastWord {
-            switch state {
-            case .spoken, .selected: return .white
-            case .normal: return .white
-            }
-        }
-        switch state {
-        case .spoken: return LearningInk.spoken
-        case .selected: return LearningInk.selected
-        case .normal: return pulse ? LearningInk.spoken : LearningInk.glow
-        }
+        if isSpoken || pulse { return VocabularyInk.spoken(onLightPaper: onLightPaper) }
+        if isSelected { return underlineColor }
+        return usesVocabularyCapsule ? overlayGlow : LearningInk.glow
     }
-
     private var accessibilityText: String {
         var parts = [token.surface]
         if showFurigana, let reading = token.reading { parts.append(reading) }
-        if !minimalStyling, tapEnabled, let meaning = token.definitions.first { parts.append(meaning) }
-        if !minimalStyling, let mastery { parts.append(mastery.title) }
+        if !minimalStyling, isTappable, let meaning = token.definitions.first { parts.append(meaning) }
+        if isTappable { parts.append(encounter.title) }
         return parts.joined(separator: ", ")
     }
 
-    private var underlineColor: Color {
-        switch mastery {
-        case .known: return LearningInk.known
-        case .easy: return LearningInk.easy
-        case .familiar: return LearningInk.familiar
-        case .learning: return LearningInk.learning
-        case .new, .none: return token.underlineColor
-        }
+}
+
+private nonisolated struct KaraokeSurfaceHeight: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
     }
 }
 

@@ -25,16 +25,23 @@ def main():
     parser.add_argument("--max-source-seconds",type=float,default=0)
     parser.add_argument("--per-channel",type=int,default=2)
     parser.add_argument("--id",action="append",default=[])
+    parser.add_argument("--run-id",default="",help=argparse.SUPPRESS)
     parser.add_argument("--corrections",type=Path)
     parser.add_argument("--salvage-excerpt",action="store_true",help="Build a reviewable contiguous speech excerpt if the complete window fails")
     parser.add_argument("--resegment",action="store_true",help="Use native ASR word anchors only for short phrase windows; final timing remains raw DTW")
+    parser.add_argument("--cookies",type=Path,help="Private, explicitly authorized YouTube-only Netscape session file")
     args=parser.parse_args();root=args.report_directory;root.mkdir(parents=True,exist_ok=True)
     authorized=AuthorizedMedia(args.authorized_media) if args.authorized_media else None
     candidates={v["video_id"]:v for v in json.loads(args.candidates.read_text())
                 if authorized is None or v["video_id"] in authorized}
     held=json.loads(args.held_report.read_text());held=[x for x in held if x["status"]=="held" and x["video_id"] in candidates]
     base,anon=configuration();headers={"apikey":anon,"Authorization":"Bearer "+anon}
-    live=request_json(base+"/rest/v1/clips?published=eq.true&select=video_id,channel_name&limit=1000",headers)
+    live=[]
+    for offset in range(0,1_000_000,500):
+        page=request_json(base+"/rest/v1/clips?published=eq.true&select=video_id,channel_name&order=id&limit=500&offset="+str(offset),headers)
+        live.extend(page)
+        if len(page)<500:break
+    else:raise ValueError("Live catalog pagination exceeded safety bound")
     existing={r["video_id"] for r in live};known_channels={r["channel_name"] for r in live}
     queues=collections.defaultdict(list)
     for item in held:
@@ -50,10 +57,15 @@ def main():
     processor=LocalWhisperProcessor(args.whisper_model,args.translation_model,args.device)
     corrections=json.loads(args.corrections.read_text()) if args.corrections else {}
     from yt_dlp import YoutubeDL
+    ydl_options={"quiet":True,"no_warnings":True,"noplaylist":True,"socket_timeout":30,"retries":1,"extractor_retries":1}
+    if args.cookies:
+        if not args.cookies.is_file():raise ValueError("Private YouTube session file not found")
+        ydl_options["cookiefile"]=str(args.cookies)
     import soundfile as sf
     summary=json.loads((root/"summary.json").read_text()) if (root/"summary.json").exists() else [];accepted=collections.Counter();prior={r["video_id"]:r for r in summary}
     for video in ordered:
         vid=video["video_id"];result={"video_id":vid,"channel":video["channel_name"],"status":"held"};started=time.monotonic()
+        if args.run_id:result["runId"]=args.run_id
         if accepted[video["channel_id"]]>=args.per_channel:continue
         previous=prior.get(vid)
         media_fingerprint = hashlib.sha256(json.dumps(authorized.entries[vid],sort_keys=True).encode()).hexdigest() if authorized is not None else None
@@ -68,7 +80,7 @@ def main():
                 metadata=root/(vid+'-metadata.json')
                 if metadata.exists():info=json.loads(metadata.read_text())
                 else:
-                    with YoutubeDL({"quiet":True,"no_warnings":True,"noplaylist":True,"socket_timeout":30}) as y:info=y.extract_info('https://www.youtube.com/watch?v='+vid,download=False)
+                    with YoutubeDL(ydl_options) as y:info=y.extract_info('https://www.youtube.com/watch?v='+vid,download=False)
                     if info.get('channel_id')!=video['channel_id']:raise ValueError('Source channel changed')
                     metadata.write_text(json.dumps({k:info.get(k) for k in ['id','channel_id','width','height','duration']}))
                 cached=next((x for x in args.media_directory.glob('*.json') if json.loads(x.read_text()).get('videoId')==vid),None)
@@ -77,7 +89,7 @@ def main():
                     if rate!=16000 or audio.ndim!=1:raise ValueError('Invalid cached audio')
                 else:
                     if 'formats' not in info:
-                        with YoutubeDL({"quiet":True,"no_warnings":True}) as y:info=y.extract_info('https://www.youtube.com/watch?v='+vid,download=False)
+                        with YoutubeDL(ydl_options) as y:info=y.extract_info('https://www.youtube.com/watch?v='+vid,download=False)
                     audio,start=source_window(video,info,args.media_directory)
             digest=hashlib.sha256(audio.tobytes()).hexdigest()
             suffix='-whisper-phrases.json' if args.resegment else '-whisper.json'

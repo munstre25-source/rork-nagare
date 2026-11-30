@@ -48,6 +48,7 @@ struct MainTabView: View {
     @State private var feedHomeRequest = 0
     @State private var welcome: (due: Int, streak: Int)?
     @State private var experiencePromptTask: Task<Void, Never>?
+    @State private var floatingDockHeight: CGFloat = 64
     private let guide = GuidanceCenter.shared
 
     private var anySheetUp: Bool {
@@ -71,46 +72,58 @@ struct MainTabView: View {
         }
     }
 
+    private var isImmersionFeed: Bool { tab == .feed && !showingExplore }
+
+    private var dock: some View {
+        JojoDock(selection: $tab, vocabBadge: dueVocabNotificationCount, onFeedTap: openDefaultFeed)
+    }
+
     var body: some View {
-        TabView(selection: $tab) {
-            FeedTab(
-                showingExplore: $showingExplore,
-                feedActive: tab == .feed,
-                homeRequest: feedHomeRequest,
-                onOpenFeed: openDefaultFeed
-            )
+        VStack(spacing: 0) {
+            TabView(selection: $tab) {
+                FeedTab(
+                    showingExplore: $showingExplore,
+                    feedActive: tab == .feed,
+                    homeRequest: feedHomeRequest,
+                    floatingDockHeight: isImmersionFeed ? floatingDockHeight : 0,
+                    onOpenFeed: openDefaultFeed
+                )
+                .toolbar(.hidden, for: .tabBar)
+                .background(SystemTabBarHider())
+                .tabItem { Label("Feed", systemImage: "play.circle") }
+                .tag(AppTab.feed)
+
+                VocabView()
+                    .toolbar(.hidden, for: .tabBar)
+                    .background(SystemTabBarHider())
+                    .tabItem { Label("Vocab", systemImage: "rectangle.stack") }
+                    .tag(AppTab.vocab)
+
+                ProfileView(onGiveFeedback: { showManualFeedback = true },
+                            onAcquisitionSurvey: { showAcquisitionSurvey = true })
+                    .toolbar(.hidden, for: .tabBar)
+                    .background(SystemTabBarHider())
+                    .tabItem { Label("Profile", systemImage: "person") }
+                    .tag(AppTab.profile)
+            }
+            .tint(Color.designOrange)
             .toolbar(.hidden, for: .tabBar)
-            .background(SystemTabBarHider())
-            .tabItem { Label("Feed", systemImage: "play.circle") }
-            .tag(AppTab.feed)
-
-            VocabView()
-                .toolbar(.hidden, for: .tabBar)
-                .background(SystemTabBarHider())
-                .tabItem { Label("Vocab", systemImage: "rectangle.stack") }
-                .tag(AppTab.vocab)
-
-            ProfileView(onGiveFeedback: { showManualFeedback = true },
-                        onAcquisitionSurvey: { showAcquisitionSurvey = true })
-                .toolbar(.hidden, for: .tabBar)
-                .background(SystemTabBarHider())
-                .tabItem { Label("Profile", systemImage: "person") }
-                .tag(AppTab.profile)
-        }
-        .tint(Color.designOrange)
-        .toolbar(.hidden, for: .tabBar)
-        .toolbarBackground(.hidden, for: .tabBar)
-        .safeAreaInset(edge: .bottom, alignment: .center, spacing: 0) {
-            if !app.hidesMainTabBar && tab != .feed {
-                JojoDock(selection: $tab, vocabBadge: dueVocabNotificationCount, onFeedTap: openDefaultFeed)
+            .toolbarBackground(.hidden, for: .tabBar)
+            if !isImmersionFeed && !app.hidesMainTabBar {
+                Color.clear.frame(height: floatingDockHeight)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
         }
         .overlay(alignment: .bottom) {
-            if !app.hidesMainTabBar && tab == .feed {
-                JojoDock(selection: $tab, vocabBadge: dueVocabNotificationCount, onFeedTap: openDefaultFeed)
-                    .offset(y: 16)
+            if !app.hidesMainTabBar {
+                dock.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                    if height > 0 { floatingDockHeight = height }
+                }
+                .transition(.opacity)
             }
         }
+        .background((tab == .feed ? Color.watchBackground : Color.canvas).ignoresSafeArea())
         .preferredColorScheme(app.profile.scheme.colorScheme)
         .onAppear { JojoPalette.activate(theme: app.profile.theme, scheme: app.profile.scheme) }
         .onChange(of: tab) { _, newTab in
@@ -296,6 +309,7 @@ private struct FeedTab: View {
     @Binding var showingExplore: Bool
     var feedActive: Bool
     var homeRequest: Int
+    var floatingDockHeight: CGFloat
     var onOpenFeed: () -> Void
 
     var body: some View {
@@ -303,7 +317,8 @@ private struct FeedTab: View {
             FeedView(
                 isActiveTab: feedActive && !showingExplore,
                 onOpenExplore: { showingExplore = true },
-                homeRequest: homeRequest
+                homeRequest: homeRequest,
+                floatingDockHeight: floatingDockHeight
             )
             .opacity(showingExplore ? 0 : 1)
             .allowsHitTesting(!showingExplore)
@@ -316,94 +331,122 @@ private struct FeedTab: View {
     }
 }
 
-/// Bottom navigation: Vocab, Feed (mascot), Profile. A compact floating pill, centered so it
-/// covers almost nothing; the feed can tuck it away with a swipe and bring it back the same way.
+/// Three root destinations in a compact, safe-area-anchored dock.
 struct JojoDock: View {
     @Binding var selection: AppTab
     var vocabBadge: Int = 0
     var onFeedTap: (() -> Void)? = nil
 
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var iconSelection
+    @ScaledMetric(relativeTo: .caption) private var labelSize: CGFloat = 12
+    @ScaledMetric(relativeTo: .caption) private var labelHeight: CGFloat = 15
+    @ScaledMetric(relativeTo: .caption) private var minimumDockWidth: CGFloat = 210
+    @ScaledMetric(relativeTo: .caption2) private var badgeTextSize: CGFloat = 10
+    @ScaledMetric(relativeTo: .caption2) private var badgeHeight: CGFloat = 17
+
+    private var dark: Bool { colorScheme == .dark }
+    private var dockFill: Color { Color(hex: dark ? "#1D1D1D" : "#FFFFFF") }
+    private var dockBorder: Color { Color(hex: dark ? "#3C3C3C" : "#E5E5E5") }
+    private var selectedFill: Color { Color(hex: dark ? "#362A1F" : "#FFF0D8") }
+    private var selectedInk: Color { Color(hex: dark ? "#FFFFFF" : "#181818") }
+    private var unselectedInk: Color { Color(hex: dark ? "#A8A7AA" : "#666666") }
+    private var dockHeight: CGFloat { 29 + labelHeight + 6 + 14 }
+
     var body: some View {
-        HStack(spacing: 2) {
-            dockItem(.vocab, title: "Vocab", symbol: "rectangle.stack", hint: vocabHint) {
-                badge
+        GeometryReader { geometry in
+            let width = geometry.size.width
+            let maximum = max(260, minimumDockWidth)
+            let target = min(maximum, max(minimumDockWidth, width * (224.0 / 390.0)))
+            let dockWidth = min(max(0, width - 16), target)
+
+            HStack(spacing: 0) {
+                dockItem(.vocab, title: "Vocab", symbol: "rectangle.stack", hint: "Your saved words and flashcards")
+                dockItem(.feed, title: "Feed", symbol: nil, hint: "Return to your For You feed")
+                dockItem(.profile, title: "Profile", symbol: "person", hint: "Progress and settings")
             }
-            dockItem(.feed, title: "Feed", symbol: nil, hint: "Return to your For You feed") {
-                JojoBrandIcon(size: 32)
-                    .opacity(selection == .feed ? 1 : 0.85)
-                    .accessibilityHidden(true)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 7)
+            .frame(width: dockWidth, height: dockHeight)
+            .background(dockFill, in: RoundedRectangle(cornerRadius: 23))
+            .overlay {
+                RoundedRectangle(cornerRadius: 23)
+                    .strokeBorder(dockBorder, lineWidth: 1)
+                    .allowsHitTesting(false)
             }
-            dockItem(.profile, title: "Profile", symbol: "person", hint: "Progress and settings") { EmptyView() }
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: selection)
+            .frame(maxWidth: .infinity)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 3)
-        .background {
-            Capsule().fill(.regularMaterial)
-                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
-                .shadow(color: .black.opacity(0.14), radius: 12, y: 4)
-        }
+        .frame(height: dockHeight)
         .padding(.bottom, 6)
         .accessibilityElement(children: .contain)
     }
 
-    private var vocabHint: String {
-        vocabBadge > 0 ? "\(vocabBadge) words ready to review" : "Your saved words"
-    }
-
-    @ViewBuilder
     private var badge: some View {
-        if vocabBadge > 0 {
-            Text("\(min(vocabBadge, 99))")
-                .font(.system(size: 11, weight: .bold, design: .rounded))
-                .foregroundStyle(.white)
-                .frame(minWidth: 18, minHeight: 18)
-                .padding(.horizontal, 3)
-                .background(Color.designOrange, in: Capsule())
-                .overlay(Capsule().strokeBorder(Color.canvas, lineWidth: 2))
-                .offset(x: 14, y: -9)
-                .accessibilityHidden(true)
-        }
+        Text(vocabBadge > 99 ? "99+" : String(vocabBadge))
+            .font(.system(size: min(13, badgeTextSize), weight: .semibold))
+            .monospacedDigit()
+            .foregroundStyle(Color(hex: "#181818"))
+            .padding(.horizontal, 3)
+            .frame(minWidth: 19, minHeight: min(20, badgeHeight))
+            .background(Color(hex: "#F89123"), in: Capsule())
+            .fixedSize()
+            .accessibilityHidden(true)
+            .allowsHitTesting(false)
     }
 
-    private func dockItem<Icon: View>(
-        _ tab: AppTab,
-        title: String,
-        symbol: String?,
-        hint: String,
-        @ViewBuilder icon: () -> Icon
-    ) -> some View {
+    private func dockItem(_ tab: AppTab, title: String, symbol: String?, hint: String) -> some View {
         let selected = selection == tab
-        let tint: Color = selected ? .designOrange : .secondary
+        let ink = selected ? selectedInk : unselectedInk
+
         return Button {
             guard selection != tab || tab == .feed else { return }
             Haptics.selection()
             selection = tab
             if tab == .feed { onFeedTap?() }
         } label: {
-            VStack(spacing: 2) {
+            VStack(spacing: 6) {
                 ZStack {
-                    if let symbol {
-                        Image(systemName: selected ? "\(symbol).fill" : symbol)
-                            .font(.system(size: 21, weight: .semibold))
-                            .foregroundStyle(tint)
+                    if selected {
+                        Capsule()
+                            .fill(selectedFill)
+                            .matchedGeometryEffect(id: "selectedDockIcon", in: iconSelection, properties: .position)
                     }
-                    icon()
+                    if let symbol {
+                        Image(systemName: symbol)
+                            .font(.system(size: 21, weight: .medium))
+                            .foregroundStyle(ink)
+                    } else {
+                        JojoBrandIcon(size: 31)
+                            .opacity(selected ? 1 : 0.85)
+                            .accessibilityHidden(true)
+                    }
                 }
-                .frame(height: 34)
+                .frame(width: 36, height: 29)
+                .overlay(alignment: .topTrailing) {
+                    if tab == .vocab && vocabBadge > 0 {
+                        badge.offset(x: vocabBadge > 99 ? 16 : 8, y: -3)
+                    }
+                }
+
                 Text(title)
-                    .font(.system(size: 11, weight: .semibold))
-                    .dynamicTypeSize(...DynamicTypeSize.xLarge)
-                    .foregroundStyle(tint)
+                    .font(.system(size: labelSize, weight: selected ? .medium : .regular))
+                    .foregroundStyle(ink)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .frame(height: labelHeight)
             }
-            .frame(minWidth: 72, minHeight: 48)
+            .frame(maxWidth: .infinity, minHeight: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(title)
         .accessibilityHint(hint)
-        .accessibilityValue(tab == .vocab && vocabBadge > 0 ? "\(vocabBadge) due" : "")
-        .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
+        .accessibilityValue(tab == .vocab && vocabBadge > 0
+            ? (vocabBadge == 1 ? "1 card due for review" : "\(vocabBadge) cards due for review")
+            : "")
+        .accessibilityAddTraits(selected ? .isSelected : [])
         .coachTarget(.vocabDock, active: tab == .vocab)
         .coachTarget(.profileDock, active: tab == .profile)
     }

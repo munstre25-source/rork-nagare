@@ -8,6 +8,8 @@ struct ExploreView: View {
     /// Shown first. The marketing walkthrough uses this so the two local clips are the ones on screen.
     var leadingClips: [Clip] = []
     var initialFilters = ExploreFilters()
+    var channel: String? = nil
+    var prioritizesVocabularyFit = false
     let onPlay: (Clip, Int?, [Clip]) -> Void
 
     @Environment(AppModel.self) private var app
@@ -19,7 +21,8 @@ struct ExploreView: View {
 
     private var filtered: [Clip] {
         let base = app.personalized(app.studyLibrary.filter(matchesFilters))
-        let leading = leadingClips.filter(matchesFilters)
+        let recommendations = prioritizesVocabularyFit ? app.exploreRecommendations(base).map(\.clip) : []
+        let leading = leadingClips.filter(matchesFilters) + recommendations
         guard !leading.isEmpty else { return base }
         var seen = Set<String>()
         return (leading + base).filter { seen.insert($0.id).inserted }
@@ -31,6 +34,7 @@ struct ExploreView: View {
 
     private func matches(_ clip: Clip, _ f: ExploreFilters) -> Bool {
         guard (lockedCategories.isEmpty || lockedCategories.contains(clip.categoryKind)),
+              channel == nil || clip.channelName == channel,
               !favoritesOnly || app.isFavorite(clip.id) else { return false }
         var effective = f
         if let lockedDifficulty { effective.difficulty = lockedDifficulty }
@@ -42,10 +46,11 @@ struct ExploreView: View {
     }
 
     var body: some View {
+        let clips = filtered
         ScrollView {
             VStack(alignment: .leading, spacing: Spacing.l) {
                 filters
-                if filtered.isEmpty {
+                if clips.isEmpty {
                     VStack(spacing: Spacing.m) {
                         Image(systemName: favoritesOnly ? "bookmark" : "line.3.horizontal.decrease.circle")
                             .font(.largeTitle)
@@ -63,8 +68,15 @@ struct ExploreView: View {
                     .padding(.top, 60)
                 } else {
                     LazyVStack(spacing: Spacing.l) {
-                        ForEach(Array(filtered.enumerated()), id: \.element.id) { index, clip in
-                            ExploreClipCard(clip: clip, playlist: filtered, onPlay: onPlay)
+                        ForEach(Array(clips.enumerated()), id: \.element.id) { index, clip in
+                            VStack(alignment: .leading, spacing: 6) {
+                                ExploreClipCard(clip: clip, playlist: clips, onPlay: onPlay)
+                                if prioritizesVocabularyFit, let coverage = app.vocabularyCoverage(in: clip), coverage.known > 0 {
+                                    Text("\(coverage.percent)% estimated vocabulary coverage")
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(Color.studyAccent)
+                                }
+                            }
                                 .opacity(appeared ? 1 : 0)
                                 .offset(y: appeared ? 0 : 16)
                                 .animation(
@@ -113,6 +125,9 @@ struct ExploreView: View {
                 } else if let d = filterState.difficulty {
                     activeChip(d.rawValue, symbol: "chart.bar.fill") { filterState.difficulty = nil }
                 }
+                if let level = filterState.jlpt {
+                    activeChip("JLPT \(level.rawValue)", symbol: "character.book.closed") { filterState.jlpt = nil }
+                }
                 if let g = filterState.grammar {
                     activeChip(g.title, symbol: "text.book.closed.fill") { filterState.grammar = nil }
                 }
@@ -159,6 +174,66 @@ struct ExploreView: View {
             filterState = ExploreFilters(difficulty: lockedDifficulty)
             favoritesOnly = false
         }
+    }
+}
+
+struct ExploreRecommendationCard: View {
+    let clip: Clip
+    let coverage: ClipVocabularyCoverage?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Color.bgElevatedDark
+                .aspectRatio(16 / 9, contentMode: .fit)
+                .overlay { ClipPosterView(clip: clip, showsSymbol: false) }
+                .clipped()
+                .overlay(alignment: .bottomTrailing) {
+                    Text(formatClock(clip.durationSec))
+                        .font(.caption.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(.black.opacity(0.75), in: Capsule())
+                        .padding(10)
+                }
+                .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text(clip.dominantJLPT.map { "JLPT \($0) vocabulary" } ?? clip.difficulty)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.studyAccent)
+                Text(clip.title).font(.headline).foregroundStyle(.primary)
+                Text(clip.channelName).font(.caption).foregroundStyle(.secondary)
+                if let preview = clip.lines.first?.text, !preview.isEmpty {
+                    Text(preview)
+                        .font(JojoFont.jp(15, relativeTo: .subheadline))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+                if let coverage {
+                    Divider().padding(.vertical, 3)
+                    Text("\(coverage.notKnown) of \(coverage.total) words without a Known or Easy rating")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    if coverage.known > 0 {
+                        ProgressView(value: Double(coverage.known), total: Double(coverage.total))
+                            .tint(Color.studyAccent)
+                            .accessibilityHidden(true)
+                        Text("\(coverage.percent)% estimated vocabulary coverage")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color.studyAccent)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+        }
+        .background(Color.card, in: RoundedRectangle(cornerRadius: 16))
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.cardStroke))
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(Text("Duration \(formatClock(clip.durationSec))"))
+        .accessibilityHint("Opens the clip")
     }
 }
 

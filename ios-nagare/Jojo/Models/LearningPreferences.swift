@@ -99,17 +99,15 @@ nonisolated struct SubtitleDisplaySettings: Equatable, Sendable {
     var furigana: Bool
     var romaji: Bool
     var english: EnglishVisibility
-    var tapWords: Bool = true
     var furiganaMode: FuriganaMode = .on
 
     init(furigana: Bool, romaji: Bool, english: EnglishVisibility,
-         japanese: Bool = true, tapWords: Bool = true,
+         japanese: Bool = true,
          furiganaMode: FuriganaMode? = nil) {
         self.japanese = japanese
         self.furigana = furigana
         self.romaji = romaji
         self.english = english
-        self.tapWords = tapWords
         self.furiganaMode = furiganaMode ?? (furigana ? .on : .off)
     }
 
@@ -119,7 +117,6 @@ nonisolated struct SubtitleDisplaySettings: Equatable, Sendable {
                 && $0.display.romaji == romaji
                 && $0.display.english == english
                 && $0.display.japanese == japanese
-                && $0.display.tapWords == tapWords
         }
     }
     var minimalJapanese: Bool { japanese && !furigana && !romaji && english == .hidden }

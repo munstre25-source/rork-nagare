@@ -64,6 +64,18 @@ final class AppModel {
     private(set) var lookedUpKeys: Set<String> = []
     /// Latest mark for each saved word, so the transcript can show known and familiar words without a fetch per token.
     private(set) var wordStates: [String: SRSState] = [:]
+    @ObservationIgnored private var vocabularyMarks: [String: VocabularyMark] = [:]
+    @ObservationIgnored private var vocabularyCardKeys: [String: String] = [:]
+    @ObservationIgnored private var encounterOnlyKeys: Set<String> = []
+    @ObservationIgnored private var vocabularyIdentities: [VocabularyForm: String] = [:]
+
+    private struct VocabularyForm: Hashable {
+        let surface: String
+        let reading: String?
+        let base: String?
+        let baseReading: String?
+        let pos: String
+    }
     private(set) var watchLog: [String: Double] = [:]
     private(set) var streakActivity: [String: StreakDayActivity] = [:]
     /// Increments when the daily goal is reached; the Feed observes it to play the trophy animation.
@@ -134,7 +146,11 @@ final class AppModel {
     init(container: ModelContainer, purchases: PurchaseManager) {
         self.container = container
         self.purchases = purchases
-        let lexicon = LocalLexicon(entries: ContentLibrary.loadDictionary())
+        let lexicon = LocalLexicon(
+            entries: ContentLibrary.loadDictionary(),
+            englishIndexURL: ContentLibrary.englishDictionaryURL,
+            englishNameIndexURL: ContentLibrary.englishNameDictionaryURL
+        )
         self.lexicon = lexicon
         self.explainService = WordExplainService(api: .shared, lexicon: lexicon)
         self.seedClips = ContentLibrary.loadSeedClips()
@@ -470,41 +486,61 @@ final class AppModel {
         defer { isRefreshingRemoteClips = false }
         lastRemoteClipRefreshAt = .now
         do {
-            let rows = try await SupabaseAPI.shared.fetchPublishedClips()
-            let existing = (try? context.fetch(FetchDescriptor<RemoteClip>())) ?? []
-            var byId: [String: RemoteClip] = [:]
-            var changed = false
-            for row in existing {
-                if byId[row.clipId] != nil {
-                    context.delete(row)
-                    changed = true
-                } else { byId[row.clipId] = row }
+            let rows = try await SupabaseAPI.shared.fetchPublishedClips { [weak self] firstPage in
+                await self?.addFirstCatalogPage(firstPage)
             }
-            let publishedIds = Set(rows.map(\.clip.id))
-            PlaybackHealth.notePublished(videoIds: Set(rows.map(\.clip.videoId)), clipIds: publishedIds)
-            for id in byId.keys where !publishedIds.contains(id) {
-                if let row = byId[id] { context.delete(row); changed = true }
-                byId[id] = nil
-            }
-            for (clip, json) in rows {
-                if let row = byId[clip.id] {
-                    if row.json != json {
-                        row.json = json
-                        row.updatedAt = Date()
-                        changed = true
-                    }
-                } else {
-                    context.insert(RemoteClip(clipId: clip.id, json: json))
-                    changed = true
-                }
-            }
-            if changed {
-                save()
-                rebuildClips(remoteClips: rows.map(\.clip))
-            }
+            mergePublishedClips(rows, complete: true)
             print("[AppModel] merged \(rows.count) remote clips")
         } catch {
             print("[AppModel] clip sync skipped: \(error.localizedDescription)")
+        }
+    }
+
+    private func addFirstCatalogPage(_ rows: [(clip: Clip, json: Data)]) {
+        // The bundled starter set is usable immediately. Expand it as soon as the
+        // first remote page arrives on a new install or an otherwise sparse cache.
+        guard clips.count < 50 else { return }
+        mergePublishedClips(rows, complete: false)
+    }
+
+    private func mergePublishedClips(_ rows: [(clip: Clip, json: Data)], complete: Bool) {
+        guard let existing = try? context.fetch(FetchDescriptor<RemoteClip>()) else { return }
+        var byId: [String: RemoteClip] = [:]
+        var changed = false
+        for row in existing {
+            if byId[row.clipId] != nil {
+                context.delete(row)
+                changed = true
+            } else {
+                byId[row.clipId] = row
+            }
+        }
+        let publishedIds = Set(rows.map(\.clip.id))
+        let membershipChanged = complete && PlaybackHealth.publishedClipIds != publishedIds
+        if complete {
+            PlaybackHealth.notePublished(videoIds: Set(rows.map(\.clip.videoId)), clipIds: publishedIds)
+            for row in byId.values where !publishedIds.contains(row.clipId) {
+                context.delete(row)
+                changed = true
+            }
+        }
+        for (clip, json) in rows {
+            if let row = byId[clip.id] {
+                if row.json != json {
+                    row.json = json
+                    row.updatedAt = .now
+                    changed = true
+                }
+            } else {
+                let row = RemoteClip(clipId: clip.id, json: json)
+                context.insert(row)
+                byId[clip.id] = row
+                changed = true
+            }
+        }
+        if changed { save() }
+        if changed || membershipChanged {
+            rebuildClips(remoteClips: complete ? rows.map(\.clip) : nil)
         }
     }
 
@@ -652,12 +688,37 @@ final class AppModel {
         }.map(\.element)
     }
 
+    func vocabularyCoverage(in clip: Clip) -> ClipVocabularyCoverage? {
+        let tokens = clip.lines.flatMap(\.tokens).filter {
+            $0.tappable && !$0.isPunctuation && !GrammarFormNotes.isGrammarOnly($0)
+                && !$0.surface.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        let keys = Set(tokens.map { vocabularyCardKey(for: $0) })
+        guard !keys.isEmpty else { return nil }
+        let known = keys.filter { wordStates[$0] == .known || wordStates[$0] == .easy }.count
+        return ClipVocabularyCoverage(known: known, total: keys.count)
+    }
+
+    /// Reorders a short list of unwatched, already-personalized candidates by vocabulary fit.
+    func exploreRecommendations(_ clips: [Clip]) -> [(clip: Clip, coverage: ClipVocabularyCoverage?)] {
+        let ranked = personalized(clips)
+        let unwatched = ranked.filter { !hasFinished($0.id) }
+        let candidates = unwatched.isEmpty ? ranked : unwatched
+        let scored = candidates.prefix(36).map { (clip: $0, coverage: vocabularyCoverage(in: $0)) }
+        guard scored.contains(where: { ($0.coverage?.known ?? 0) > 0 }) else { return scored }
+        return scored.enumerated().sorted { lhs, rhs in
+            let a = lhs.element.coverage?.distanceFromComfortable ?? Int.max
+            let b = rhs.element.coverage?.distanceFromComfortable ?? Int.max
+            return a == b ? lhs.offset < rhs.offset : a < b
+        }.map(\.element)
+    }
+
     /// Unwatched clips where a saved word comes back, best personal fit first, with the line it is on.
     func clipsReinforcing(wordKey: String, excluding clipId: String? = nil, limit: Int = 3) -> [(clip: Clip, line: Int)] {
         var hits: [(clip: Clip, line: Int)] = []
         for clip in personalized(studyLibrary) where clip.id != clipId && !hasFinished(clip.id) {
             guard let line = clip.lines.firstIndex(where: { line in
-                line.tokens.contains { $0.tappable && Self.wordKey(for: $0) == wordKey }
+                line.tokens.contains { $0.isDictionaryWord && vocabularyCardKey(for: $0) == wordKey }
             }) else { continue }
             hits.append((clip: clip, line: line))
             if hits.count == limit { break }
@@ -676,7 +737,7 @@ final class AppModel {
         for clip in candidates {
             var matched = Set<String>()
             for token in clip.lines.flatMap(\.tokens) where token.tappable {
-                let key = Self.wordKey(for: token)
+                let key = vocabularyCardKey(for: token)
                 if due.contains(key) { matched.insert(key) }
             }
             if matched.count > (best?.matches ?? 0) { best = (clip: clip, matches: matched.count) }
@@ -801,7 +862,9 @@ final class AppModel {
             s += feedTieBreak(clip.id)
             return s
         }
-        let ranked = pool.sorted { score($0) > score($1) }
+        let ranked = pool.map { (clip: $0, value: score($0)) }
+            .sorted { $0.value > $1.value }
+            .map(\.clip)
         let shorts = spreadSimilar(ranked.filter(\.isPortraitVideo))
         let wideVideos = spreadSimilar(ranked.filter { !$0.isPortraitVideo })
         return shorts + wideVideos
@@ -831,7 +894,7 @@ final class AppModel {
         guard !lookedUpKeys.isEmpty else { return 0 }
         var matched = Set<String>()
         for token in clip.lines.flatMap(\.tokens) where token.tappable {
-            let key = Self.wordKey(for: token)
+            let key = vocabularyCardKey(for: token)
             if lookedUpKeys.contains(key) { matched.insert(key) }
         }
         return min(Double(matched.count), 4) * 1.5
@@ -842,7 +905,7 @@ final class AppModel {
             let pos = token.pos.lowercased()
             return token.tappable && (pos.contains("noun") || pos.contains("verb") ||
                 pos.contains("adjective") || pos.contains("adverb"))
-        }.map { Self.wordKey(for: $0) })
+        }.map { vocabularyIdentity(for: $0) })
     }
 
     /// Recent behavior. Newer marks count more, so the feed follows what they just did.
@@ -1061,22 +1124,114 @@ final class AppModel {
 
     // MARK: Words
 
+    var savedSentences: [SavedStudySentence] {
+        guard let data = profile.savedSentencesData else { return [] }
+        return (try? JSONDecoder().decode([SavedStudySentence].self, from: data)) ?? []
+    }
+
+    func toggleSavedSentence(_ sentence: SavedStudySentence) {
+        var sentences = savedSentences
+        if let index = sentences.firstIndex(where: { $0.id == sentence.id }) {
+            sentences.remove(at: index)
+        } else {
+            sentences.insert(sentence, at: 0)
+        }
+        guard let data = try? JSONEncoder().encode(sentences) else { return }
+        profile.savedSentencesData = data
+        save()
+    }
+
     static func wordKey(for token: Token) -> String {
         SavedWord.makeKey(surface: token.dictionaryForm, reading: token.dictionaryReading)
     }
 
+    func vocabularyIdentity(for token: Token) -> String {
+        let form = VocabularyForm(surface: token.surface, reading: token.reading,
+                                  base: token.baseForm, baseReading: token.baseReading, pos: token.pos)
+        if let identity = vocabularyIdentities[form] { return identity }
+        let identity = lexicon.dictionaryIdentity(for: token)
+        let key = SavedWord.makeKey(surface: identity.surface, reading: identity.reading)
+        vocabularyIdentities[form] = key
+        return key
+    }
+
+    private func vocabularyIdentity(for word: SavedWord) -> String {
+        vocabularyIdentity(for: Token(surface: word.surface, reading: word.primaryReading, romaji: word.romaji,
+                                      start: 0, end: 0, pos: word.pos))
+    }
+
+    private func vocabularyCardKey(for token: Token) -> String {
+        let identity = vocabularyIdentity(for: token)
+        return vocabularyCardKeys[identity] ?? identity
+    }
+
+    func vocabularyMark(for token: Token) -> VocabularyMark {
+        mark(forIdentity: vocabularyIdentity(for: token))
+    }
+
+    func vocabularyMark(for word: SavedWord) -> VocabularyMark {
+        mark(forIdentity: vocabularyIdentity(for: word))
+    }
+
+    private func mark(forIdentity identity: String) -> VocabularyMark {
+        if let mark = vocabularyMarks[identity] { return mark }
+        let mark = VocabularyMark()
+        mark.reviewState = vocabularyCardKeys[identity].flatMap { wordStates[$0] }
+        mark.hasEncountered = encounterOnlyKeys.contains(identity)
+        vocabularyMarks[identity] = mark
+        return mark
+    }
+
+    /// Preview-only dictionary lookups should color words without adding review cards.
+    func recordVocabularyEncounter(_ token: Token) {
+        let identity = vocabularyIdentity(for: token)
+        guard rememberEncounterOnly(identity) else { return }
+        save()
+    }
+
+    @discardableResult
+    private func rememberEncounterOnly(_ identity: String) -> Bool {
+        guard encounterOnlyKeys.insert(identity).inserted else { return false }
+        vocabularyMarks[identity]?.hasEncountered = true
+        profile.vocabularyEncounterData = try? JSONEncoder().encode(encounterOnlyKeys.sorted())
+        return true
+    }
+
     func isLookedUp(_ token: Token) -> Bool {
-        lookedUpKeys.contains(Self.wordKey(for: token))
+        vocabularyMark(for: token).encounter.hasEncountered
     }
 
     private func reloadLookedUpKeys() {
         let words = (try? context.fetch(FetchDescriptor<SavedWord>())) ?? []
+        encounterOnlyKeys = profile.vocabularyEncounterData
+            .flatMap { try? JSONDecoder().decode([String].self, from: $0) }.map(Set.init) ?? []
         lookedUpKeys = Set(words.map(\.key))
         wordStates = Dictionary(words.map { ($0.key, $0.state) }, uniquingKeysWith: { _, latest in latest })
+        vocabularyCardKeys = [:]
+        for word in words.sorted(by: { $0.addedAt < $1.addedAt }) {
+            let identity = vocabularyIdentity(for: word)
+            if vocabularyCardKeys[identity] == nil { vocabularyCardKeys[identity] = word.key }
+        }
+        for (identity, mark) in vocabularyMarks {
+            let state = vocabularyCardKeys[identity].flatMap { wordStates[$0] }
+            if mark.reviewState != state { mark.reviewState = state }
+            let encountered = encounterOnlyKeys.contains(identity)
+            if mark.hasEncountered != encountered { mark.hasEncountered = encountered }
+        }
     }
 
     func wordState(for token: Token) -> SRSState? {
-        wordStates[Self.wordKey(for: token)]
+        vocabularyMark(for: token).reviewState
+    }
+
+    private func updateVocabularyMark(_ word: SavedWord, identity: String? = nil) {
+        let identity = identity ?? vocabularyIdentity(for: word)
+        if wordStates[word.key] != word.state { wordStates[word.key] = word.state }
+        if vocabularyCardKeys[identity] == nil { vocabularyCardKeys[identity] = word.key }
+        if vocabularyCardKeys[identity] == word.key,
+           let mark = vocabularyMarks[identity], mark.reviewState != word.state {
+            mark.reviewState = word.state
+        }
     }
 
     private func fetchWord(key: String) -> SavedWord? {
@@ -1094,7 +1249,9 @@ final class AppModel {
     /// Returns the new occurrence count. `occurrenceCount == 1` means this tap created the flashcard.
     @discardableResult
     func recordTap(token: Token, explanation: WordExplanation?, clip: Clip, lineIndex: Int, persist: Bool = true) -> Int {
-        let key = Self.wordKey(for: token)
+        let identity = lexicon.dictionaryIdentity(for: token)
+        let canonical = SavedWord.makeKey(surface: identity.surface, reading: identity.reading)
+        let key = vocabularyCardKeys[canonical] ?? canonical
         let line = clip.lines[safe: lineIndex]
         let word: SavedWord
         let isNew: Bool
@@ -1103,14 +1260,15 @@ final class AppModel {
             isNew = false
         } else {
             isNew = true
-            let readings = token.baseForm != nil
-                ? [token.baseReading].compactMap { $0 }
-                : token.allReadings
+            var readings = identity.reading.isEmpty ? [] : [identity.reading]
+            if identity.surface == token.surface {
+                readings += token.allReadings.filter { !readings.contains($0) }
+            }
             word = SavedWord(
                 key: key,
-                surface: token.dictionaryForm,
+                surface: identity.surface,
                 readings: readings,
-                romaji: token.dictionaryRomaji,
+                romaji: token.baseRomaji ?? lexicon.entry(for: identity.surface)?.romaji ?? token.dictionaryRomaji,
                 pos: token.pos,
                 conjugationClass: token.conjugationClass,
                 jlpt: token.jlpt,
@@ -1137,8 +1295,15 @@ final class AppModel {
             word.contextClipId = clip.id
             word.contextLineIndex = lineIndex
         }
-        lookedUpKeys.insert(key)
-        wordStates[key] = word.state
+        if let line, word.contextClipId == clip.id, word.contextLineIndex == lineIndex,
+           word.contextSentence == line.text, word.contextSurface == token.surface {
+            if word.contextTranslation == nil { word.contextTranslation = line.translation }
+            if word.contextWordOffset == nil, line.hasWordTiming, token.start.isFinite {
+                word.contextWordOffset = token.start
+            }
+        }
+        if !lookedUpKeys.contains(key) { lookedUpKeys.insert(key) }
+        updateVocabularyMark(word, identity: canonical)
         if isNew {
             noteWeeklyWordSaved()
             updateStreakActivity(for: Date()) { $0.wordsSaved += 1 }
@@ -1160,11 +1325,11 @@ final class AppModel {
     /// Removes a saved word from the deck (and from synced vocab).
     func removeWord(_ word: SavedWord) {
         let key = word.key
+        if word.occurrenceCount > 0 { rememberEncounterOnly(vocabularyIdentity(for: word)) }
         let descriptor = FetchDescriptor<SavedWord>(predicate: #Predicate { $0.key == key })
         ((try? context.fetch(descriptor)) ?? []).forEach { context.delete($0) }
-        lookedUpKeys.remove(key)
-        wordStates[key] = nil
         save()
+        reloadLookedUpKeys()
         refreshFirstReviewReminder()
         scheduleReviewAvailabilityRefresh()
         track("vocab_removed")
@@ -1173,7 +1338,7 @@ final class AppModel {
     /// Mark a word known, familiar, or still learning without leaving the clip.
     func paint(token: Token, explanation: WordExplanation?, clip: Clip, lineIndex: Int, mark: SRSState) {
         _ = recordTap(token: token, explanation: explanation, clip: clip, lineIndex: lineIndex, persist: false)
-        guard let word = fetchWord(key: Self.wordKey(for: token)) else { return }
+        guard let word = fetchWord(key: vocabularyCardKey(for: token)) else { return }
         apply(mark, to: word)
         if mark != .new { noteFirstSessionGood() }
     }
@@ -1206,7 +1371,7 @@ final class AppModel {
             word.dueAt = Date().addingTimeInterval(Self.firstReviewDelay)
         }
         if fromImport { return }
-        wordStates[word.key] = word.state
+        updateVocabularyMark(word)
         word.lastReviewedAt = Date()
         save()
         refreshFirstReviewReminder()
@@ -1236,7 +1401,9 @@ final class AppModel {
                 unmatched += 1
                 continue
             }
-            let key = SavedWord.makeKey(surface: entry.surface, reading: entry.readings.first ?? "")
+            let token = Token(surface: entry.surface, reading: entry.readings.first, romaji: entry.romaji,
+                              start: 0, end: 0, pos: entry.pos, baseForm: entry.baseForm, baseReading: entry.baseReading)
+            let key = vocabularyCardKey(for: token)
             if let word = byKey[key] {
                 if word.state != .known {
                     previous.append((word, word.state, word.intervalStepIndex, word.dueAt))
@@ -1268,13 +1435,91 @@ final class AppModel {
             }
             for word in inserted {
                 lookedUpKeys.insert(word.key)
-                wordStates[word.key] = word.state
+                updateVocabularyMark(word)
             }
-            for item in previous { wordStates[item.word.key] = item.word.state }
+            for item in previous { updateVocabularyMark(item.word) }
             refreshFirstReviewReminder()
             scheduleReviewAvailabilityRefresh()
         }
         return (added, updated, unmatched)
+    }
+
+    /// Imports into the existing vocabulary scheduler, preserving reviews on a matching card.
+    func importReviewDeck(_ entries: [VocabularyImport.Word], named name: String) throws -> (added: Int, existing: Int) {
+        let words = try context.fetch(FetchDescriptor<SavedWord>())
+        var byKey = Dictionary(words.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+        let bySurface = Dictionary(grouping: words, by: \.surface)
+        var keys: [String] = []
+        var seen: Set<String> = []
+        var inserted: [SavedWord] = []
+
+        for entry in entries {
+            let dictionary = lexicon.entry(for: entry.surface)
+            let reading = entry.reading.isEmpty ? (dictionary?.readings.first ?? "") : entry.reading
+            let token = Token(surface: entry.surface, reading: reading, romaji: dictionary?.romaji ?? "",
+                              start: 0, end: 0, pos: dictionary?.pos ?? "", baseForm: dictionary?.baseForm,
+                              baseReading: dictionary?.baseReading)
+            let key = vocabularyCardKey(for: token)
+            let candidates = bySurface[entry.surface, default: []]
+            let matching = byKey[key] ?? (entry.reading.isEmpty && candidates.count == 1 ? candidates.first : nil)
+            if let matching {
+                if seen.insert(matching.key).inserted { keys.append(matching.key) }
+                continue
+            }
+            guard seen.insert(key).inserted else { continue }
+            let word = SavedWord(key: key, surface: entry.surface, readings: reading.isEmpty ? [] : [reading],
+                                 romaji: dictionary?.romaji ?? "", pos: dictionary?.pos ?? "",
+                                 conjugationClass: dictionary?.conjugationClass, jlpt: dictionary?.jlpt,
+                                 definitions: entry.meaning.isEmpty ? (dictionary?.definitions ?? []) : [entry.meaning],
+                                 jaDefinitions: dictionary?.jaDefinitions ?? [])
+            word.contextSentence = entry.sentence
+            context.insert(word)
+            inserted.append(word)
+            byKey[key] = word
+            keys.append(key)
+        }
+
+        guard !keys.isEmpty else { throw VocabularyImport.Failure.empty }
+        let deck = CustomDeck(name: name, filterKind: "imported", filterValue: UUID().uuidString,
+                              importedWordKeys: keys)
+        context.insert(deck)
+        do {
+            try persistChanges()
+        } catch {
+            context.delete(deck)
+            for word in inserted { context.delete(word) }
+            throw error
+        }
+        for word in inserted {
+            lookedUpKeys.insert(word.key)
+            updateVocabularyMark(word)
+        }
+        refreshFirstReviewReminder()
+        scheduleReviewAvailabilityRefresh()
+        return (inserted.count, keys.count - inserted.count)
+    }
+
+    private var deckReviewBudgets: [String: DeckReviewBudget] {
+        get {
+            guard let data = profile.deckReviewBudgetData else { return [:] }
+            return (try? JSONDecoder().decode([String: DeckReviewBudget].self, from: data)) ?? [:]
+        }
+        set { profile.deckReviewBudgetData = try? JSONEncoder().encode(newValue) }
+    }
+
+    func deckCardLimit(_ deckID: String) -> Int? {
+        deckReviewBudgets[deckID]?.limit
+    }
+
+    func deckCardsRemaining(_ deckID: String, at date: Date = Date()) -> Int? {
+        deckReviewBudgets[deckID]?.remaining(on: Self.streakDayKey(date))
+    }
+
+    func setDeckCardLimit(_ limit: Int?, for deckID: String) {
+        var budgets = deckReviewBudgets
+        budgets[deckID, default: DeckReviewBudget()].limit = limit.map { min(200, max(1, $0)) }
+        deckReviewBudgets = budgets
+        save()
     }
 
     /// Due cards the learner actually meets, most-seen first.
@@ -1340,7 +1585,7 @@ final class AppModel {
 
     /// When a spoken token matches a saved word that isn't known yet, surface a one-shot toast.
     func noteSpokenWordCameBack(token: Token, clipId: String) {
-        let key = Self.wordKey(for: token)
+        let key = vocabularyCardKey(for: token)
         guard key != lastCameBackProbeKey else { return }
         lastCameBackProbeKey = key
         guard lookedUpKeys.contains(key), wordStates[key] != .known else { return }
@@ -1624,17 +1869,21 @@ final class AppModel {
     /// Saves a word read from a photo or screenshot. The sentence is the line it was found in.
     @discardableResult
     func saveCaptured(hit: CaptureHit) -> Bool {
+        let token = Token(surface: hit.surface, reading: hit.reading, romaji: hit.romaji,
+                          start: 0, end: 0, pos: hit.pos)
+        let identity = lexicon.dictionaryIdentity(for: token)
+        let key = vocabularyCardKey(for: token)
         let word: SavedWord
         let isNew: Bool
-        if let existing = fetchWord(key: hit.key) {
+        if let existing = fetchWord(key: key) {
             word = existing
             isNew = false
         } else {
             isNew = true
             word = SavedWord(
-                key: hit.key,
-                surface: hit.surface,
-                readings: hit.reading.isEmpty ? [] : [hit.reading],
+                key: key,
+                surface: identity.surface,
+                readings: identity.reading.isEmpty ? [] : [identity.reading],
                 romaji: hit.romaji,
                 pos: hit.pos,
                 conjugationClass: hit.conjugationClass,
@@ -1654,8 +1903,8 @@ final class AppModel {
             word.contextSentence = hit.sentence
             word.contextSurface = hit.surface
         }
-        lookedUpKeys.insert(hit.key)
-        wordStates[hit.key] = word.state
+        lookedUpKeys.insert(key)
+        updateVocabularyMark(word)
         save()
         if isNew {
             refreshFirstReviewReminder()
@@ -1675,7 +1924,7 @@ final class AppModel {
     /// A fallback note fills an empty card. A live note replaces whatever is stored.
     func rememberContext(_ note: String, token: Token, preferExisting: Bool) {
         let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let word = fetchWord(key: Self.wordKey(for: token)) else { return }
+        guard !trimmed.isEmpty, let word = fetchWord(key: vocabularyCardKey(for: token)) else { return }
         if preferExisting, !word.contextNote.isEmpty, !word.contextNote.contains("means “this word”") { return }
         guard word.contextNote != trimmed else { return }
         word.contextNote = trimmed
@@ -1684,16 +1933,18 @@ final class AppModel {
 
     /// Resolve meanings already on this device before asking a remote service.
     func localWordExplanation(for token: Token, sentence: String) -> WordExplanation? {
-        if let local = lexicon.instantExplanation(for: token), local.hasMeaning { return local }
+        var local = lexicon.instantExplanation(for: token)
+        if local?.hasEnglishMeaning == true { return local }
         let key = WordExplainService.lookupKey(for: token, sentence: sentence)
         let cached = (try? context.fetch(FetchDescriptor<CachedExplanation>(
             predicate: #Predicate { $0.cacheKey == key }
         ))) ?? []
         if let row = cached.first,
            let explanation = WordExplainService.decodeLookup(row.payload, token: token, source: .cache) {
-            return explanation
+            local = local?.fillingMissingDefinitions(from: explanation) ?? explanation
+            if local?.hasEnglishMeaning == true { return local }
         }
-        guard let word = fetchWord(key: Self.wordKey(for: token)) else { return nil }
+        guard let word = fetchWord(key: vocabularyCardKey(for: token)) else { return local }
         let explanation = WordExplanation(
             word: token.surface, readings: token.allReadings.isEmpty ? word.readings : token.allReadings,
             romaji: token.romaji.isEmpty ? word.romaji : token.romaji, pos: word.pos,
@@ -1701,14 +1952,14 @@ final class AppModel {
             definitions: word.definitions, jaDefinitions: word.jaDefinitions,
             formalityNote: token.formality, source: .cache
         )
-        return explanation.hasMeaning ? explanation : nil
+        return explanation.hasMeaning ? (local?.fillingMissingDefinitions(from: explanation) ?? explanation) : local
     }
 
     /// Upgrades a saved word's definitions once a live explanation arrives.
     func updateDefinitions(for token: Token, with explanation: WordExplanation) {
         guard explanation.source == .live || explanation.source == .cache,
-              let word = fetchWord(key: Self.wordKey(for: token)) else { return }
-        let definitions = WordExplanation.meaningfulDefinitions(explanation.definitions)
+              let word = fetchWord(key: vocabularyCardKey(for: token)) else { return }
+        let definitions = explanation.englishDefinitions
         let japanese = WordExplanation.meaningfulDefinitions(explanation.jaDefinitions)
         if !definitions.isEmpty { word.definitions = definitions }
         if !japanese.isEmpty { word.jaDefinitions = japanese }
@@ -1740,7 +1991,17 @@ final class AppModel {
 
     // MARK: Review scheduling
 
-    func answer(_ word: SavedWord, good: Bool) {
+    @discardableResult
+    func answer(_ word: SavedWord, good: Bool, deckID: String? = nil) -> Bool {
+        if let deckID {
+            let day = Self.streakDayKey(Date())
+            var budgets = deckReviewBudgets
+            var budget = budgets[deckID] ?? DeckReviewBudget()
+            guard budget.remaining(on: day) != 0 else { return false }
+            budget.record(on: day)
+            budgets[deckID] = budget
+            deckReviewBudgets = budgets
+        }
         if good {
             let interval = SRS.goodInterval(fromStep: word.intervalStepIndex)
             word.intervalStepIndex = min(word.intervalStepIndex + 1, SRS.maxStep)
@@ -1761,7 +2022,7 @@ final class AppModel {
             word.state = .learning
         }
         word.lastReviewedAt = Date()
-        wordStates[word.key] = word.state
+        updateVocabularyMark(word)
         experiencePrompt.noteFlashcardAction()
         ensureWeeklyStatsBucket()
         profile.weeklyReviewCount += 1
@@ -1770,6 +2031,7 @@ final class AppModel {
         reviewAvailabilityRevision += 1
         refreshAllReminders()
         scheduleReviewAvailabilityRefresh()
+        return true
     }
 
     // MARK: Watch time & goal
@@ -2013,18 +2275,12 @@ final class AppModel {
         profile.furiganaMode = display.furigana ? .on : .off
         profile.showRomaji = display.romaji
         profile.englishVisibility = display.english.rawValue
-        profile.tapWordsEnabled = display.tapWords
         save()
     }
 
     func setEnglishVisibility(_ visibility: EnglishVisibility) {
         profile.englishVisibility = visibility.rawValue
         profile.subtitles = visibility == .hidden ? .japanese : .both
-        save()
-    }
-
-    func setTapWordsEnabled(_ enabled: Bool) {
-        profile.tapWordsEnabled = enabled
         save()
     }
 
@@ -2217,7 +2473,7 @@ final class AppModel {
     /// Remembers the word tapped in the onboarding demo so it can come back as their first card.
     func noteFirstTappedWord(_ token: Token) {
         guard profile.firstTappedWordKey.isEmpty else { return }
-        profile.firstTappedWordKey = Self.wordKey(for: token)
+        profile.firstTappedWordKey = vocabularyCardKey(for: token)
         save()
     }
 
@@ -2462,6 +2718,12 @@ final class AppModel {
         streakActivity = [:]
         lookedUpKeys = []
         wordStates = [:]
+        vocabularyCardKeys = [:]
+        encounterOnlyKeys = []
+        for mark in vocabularyMarks.values {
+            mark.reviewState = nil
+            mark.hasEncountered = false
+        }
         pendingFeedClipId = nil
         pendingVocabWordKey = nil
         pendingDeepLink = nil

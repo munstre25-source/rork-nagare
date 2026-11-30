@@ -20,10 +20,11 @@ class DailyLocalCatalogTests(unittest.TestCase):
             )
             result = dict(newDraftsReady=0, published=0, paidInferenceCalls=0)
 
-            def local_alignment(*_args, **_kwargs):
+            def local_alignment(command, **_kwargs):
                 (root / "drafts").mkdir()
+                run_id = command[command.index("--run-id") + 1]
                 (root / "drafts/summary.json").write_text(
-                    json.dumps([dict(video_id="abcdefghijk", status="ready_for_review")])
+                    json.dumps([dict(video_id="abcdefghijk", status="ready_for_review", runId=run_id)])
                 )
 
             with patch("daily_local_catalog.subprocess.run", side_effect=local_alignment) as worker:
@@ -201,6 +202,8 @@ class DailyLocalCatalogTests(unittest.TestCase):
                 "daily_local_catalog.reviewed_clip",
                 side_effect=lambda draft, review: draft,
             ), patch(
+                "daily_local_catalog.PUBLISH_BATCH_SIZE", 5
+            ), patch(
                 "daily_local_catalog.publish_batch",
                 side_effect=[dict(accepted=5), RuntimeError("youtube_quota_exhausted")],
             ) as publish:
@@ -216,6 +219,15 @@ class DailyLocalCatalogTests(unittest.TestCase):
                 ],
                 5,
             )
+
+    def test_missing_japanese_definition_holds_clip_before_network_requests(self):
+        clip = {"id": "unfinished", "lines": [{"tokens": [{"surface": "架空未登録辞書試験語"}]}]}
+        with patch("daily_local_catalog.request_json") as request:
+            result = publish_batch("https://example.test", {}, [clip], {})
+        request.assert_not_called()
+        self.assertEqual(result["accepted"], 0)
+        self.assertEqual(result["rejected"][0]["reason"], "word_definitions")
+        self.assertEqual(result["rejected"][0]["missingWordDefinitions"][0]["token"], 0)
 
     def test_source_metadata_mismatch_blocks_registration_and_publication(self):
         clips = [dict(video_id="abcdefghijk")]

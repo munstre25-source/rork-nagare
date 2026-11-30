@@ -11,6 +11,8 @@ final class LocalClipPlayer: ClipPlayer {
     let clip: Clip
     private(set) var currentTime: Double = 0
     private(set) var isPlaying = false
+    private(set) var isMediaPlaying = false
+    private(set) var seekRevision = 0
     private(set) var rate: Double = 1
     private(set) var isMuted = false
     private(set) var loopRange: ClosedRange<Double>?
@@ -24,6 +26,8 @@ final class LocalClipPlayer: ClipPlayer {
     @ObservationIgnored private var timeObserver: Any?
     @ObservationIgnored private var endObserver: NSObjectProtocol?
     @ObservationIgnored private var statusObserver: NSKeyValueObservation?
+    @ObservationIgnored private var timeControlObserver: NSKeyValueObservation?
+    @ObservationIgnored private var isSeeking = false
     @ObservationIgnored private var watchAccumulator: Double = 0
     @ObservationIgnored private var didFinish = false
     @ObservationIgnored private var lastTickWall = Date()
@@ -44,6 +48,12 @@ final class LocalClipPlayer: ClipPlayer {
     }
 
     private func configureObservers() {
+        timeControlObserver = avPlayer.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.isMediaPlaying = self.isPlaying && self.avPlayer.timeControlStatus == .playing
+            }
+        }
         statusObserver = avPlayer.currentItem?.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
             Task { @MainActor in
                 guard let self else { return }
@@ -60,7 +70,7 @@ final class LocalClipPlayer: ClipPlayer {
 
         let interval = CMTime(seconds: 1.0 / 30.0, preferredTimescale: 600)
         timeObserver = avPlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
-            guard let self else { return }
+            guard let self, !self.isSeeking else { return }
             let seconds = time.seconds
             guard seconds.isFinite else { return }
             let clock = PlaybackUI.note(
@@ -122,6 +132,7 @@ final class LocalClipPlayer: ClipPlayer {
         guard !didFinish else { return }
         didFinish = true
         isPlaying = false
+        isMediaPlaying = false
         avPlayer.pause()
         if let onFinished {
             onFinished()
@@ -144,10 +155,14 @@ final class LocalClipPlayer: ClipPlayer {
 
     func pause() {
         isPlaying = false
+        isMediaPlaying = false
         avPlayer.pause()
     }
 
     func seek(to time: Double) {
+        seekRevision &+= 1
+        let revision = seekRevision
+        isSeeking = true
         PlaybackUI.jump(
             to: time,
             duration: duration,
@@ -158,7 +173,12 @@ final class LocalClipPlayer: ClipPlayer {
         )
         clock = currentTime
         let cm = CMTime(seconds: currentTime, preferredTimescale: 600)
-        avPlayer.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero)
+        avPlayer.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.seekRevision == revision else { return }
+                self.isSeeking = false
+            }
+        }
     }
 
     func setRate(_ rate: Double) {
@@ -188,6 +208,8 @@ final class LocalClipPlayer: ClipPlayer {
         }
         statusObserver?.invalidate()
         statusObserver = nil
+        timeControlObserver?.invalidate()
+        timeControlObserver = nil
         onFinished = nil
         onWatchTick = nil
         avPlayer.replaceCurrentItem(with: nil)
