@@ -56,8 +56,29 @@ struct FeedbackBoardView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
                 header
-                OrangePillBar(items: BoardSort.allCases, selection: $sort, title: \.title)
-                OrangePillBar(items: ["all", "bug", "feature", "general"], selection: $category, title: { $0.capitalized })
+                HStack(spacing: 8) {
+                    Picker("Category", selection: $category) {
+                        ForEach(["all", "bug", "feature", "general"], id: \.self) { item in
+                            Text(item.capitalized).tag(item)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    Menu {
+                        Picker("Sort posts", selection: $sort) {
+                            ForEach(BoardSort.allCases, id: \.self) { option in
+                                Text(option.title).tag(option)
+                            }
+                        }
+                    } label: {
+                        Label(sort.title, systemImage: "arrow.up.arrow.down")
+                            .font(.subheadline.weight(.semibold))
+                            .fixedSize()
+                            .padding(.horizontal, 10)
+                            .frame(minHeight: 44)
+                    }
+                    .accessibilityLabel("Sort posts")
+                    .accessibilityValue(sort.title)
+                }
                 content
             }
             .padding(.horizontal, 20)
@@ -67,11 +88,11 @@ struct FeedbackBoardView: View {
         .scrollIndicators(.hidden)
         .scrollDismissesKeyboard(.immediately)
         .background(Color.studyPage.ignoresSafeArea())
-        .navigationTitle("Feedback")
+        .navigationTitle("Feedback Board")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
-        .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search requests")
+        .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search public posts")
         .toolbar {
             if !embeddedInNavigation {
                 ToolbarItem(placement: .cancellationAction) {
@@ -84,7 +105,7 @@ struct FeedbackBoardView: View {
             }
         }
         .safeAreaInset(edge: .bottom) {
-            Button("Give feedback") { showComposer = true }
+            Button("Post to the public board") { showComposer = true }
                 .buttonStyle(PrimaryButtonStyle())
                 .padding(.horizontal, 20)
                 .padding(.vertical, 12)
@@ -149,10 +170,18 @@ struct FeedbackBoardView: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Ideas and bugs from Jojo learners. Upvote what you want most. Posts are public and don't show who wrote them, so please leave out personal details.")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 6) {
+                Label("Jojo Feedback Board", systemImage: "bubble.left.and.text.bubble.right")
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                Text("Share an idea, report a bug, or vote on what you’d like to see. Posts are public, so leave out personal details.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16)
+            .background(Color.studyFocus, in: RoundedRectangle(cornerRadius: 20))
             NavigationLink {
                 FeedbackInboxView()
             } label: {
@@ -375,6 +404,11 @@ private struct FeedbackPostRow: View {
                             .foregroundStyle(.secondary)
                             .accessibilityLabel("\(post.commentCount) comments")
                     }
+                    if post.fromJojo == true {
+                        Label("Jojo team", systemImage: "checkmark.seal.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color.studyAccent)
+                    }
                     Text(post.title)
                         .font(.body.weight(.semibold))
                         .foregroundStyle(.primary)
@@ -501,6 +535,11 @@ private struct FeedbackPostScreen: View {
                 } else {
                     ForEach(comments) { comment in
                         HStack(alignment: .top, spacing: 4) {
+                            if comment.fromJojo == true {
+                                Label("Jojo team", systemImage: "checkmark.seal.fill")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Color.studyAccent)
+                            }
                             Text(comment.body)
                                 .font(.subheadline)
                                 .foregroundStyle(.primary)
@@ -705,10 +744,12 @@ private struct FeedbackPostScreen: View {
 }
 
 /// Private thread with Jojo. Other learners' messages never load here.
-private struct FeedbackInboxView: View {
+struct FeedbackInboxView: View {
     @Environment(AppModel.self) private var app
     @State private var messages: [DirectMessage] = []
     @State private var draft = ""
+    @State private var replyingToFeedback: Int?
+    @FocusState private var composerFocused: Bool
     @State private var failed = false
     @State private var isLoading = true
     @State private var isSending = false
@@ -741,10 +782,23 @@ private struct FeedbackInboxView: View {
                                 Text(mine ? "You" : "Jojo")
                                     .font(.caption.weight(.bold))
                                     .foregroundStyle(mine ? Color.white.opacity(0.8) : Color.studyAccent)
+                                if let feedbackId = message.feedbackId {
+                                    Text("Anonymous feedback #\(feedbackId)")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(mine ? .white : .secondary)
+                                }
                                 Text(message.body)
                                     .font(.subheadline)
                                     .foregroundStyle(mine ? Color.white : .primary)
                                     .fixedSize(horizontal: false, vertical: true)
+                                if !mine, let feedbackId = message.feedbackId {
+                                    Button("Reply anonymously") {
+                                        replyingToFeedback = feedbackId
+                                        composerFocused = true
+                                    }
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Color.studyAccent)
+                                }
                             }
                             .padding(12)
                             .background(
@@ -755,7 +809,18 @@ private struct FeedbackInboxView: View {
                         }
                     }
                 }
-                TextField("Write to Jojo…", text: $draft, axis: .vertical)
+                if let replyingToFeedback {
+                    HStack {
+                        Label("Replying anonymously to #\(replyingToFeedback)", systemImage: "lock")
+                            .font(.caption.weight(.semibold))
+                        Spacer()
+                        Button("Clear reply", systemImage: "xmark") { self.replyingToFeedback = nil }
+                            .labelStyle(.iconOnly)
+                    }
+                }
+                TextField(replyingToFeedback == nil ? "Write to Jojo…" : "Write an anonymous reply…",
+                          text: $draft, axis: .vertical)
+                    .focused($composerFocused)
                     .lineLimit(2...5)
                     .padding(12)
                     .background(Color.fieldFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -799,7 +864,8 @@ private struct FeedbackInboxView: View {
         defer { isSending = false }
         guard let message = await InsightsService.shared.sendDirectMessage(
             body: String(text.prefix(2000)),
-            appUserId: app.purchases.appUserId
+            appUserId: app.purchases.appUserId,
+            feedbackId: replyingToFeedback
         ) else {
             errorText = "Couldn't send — try again in a moment."
             return

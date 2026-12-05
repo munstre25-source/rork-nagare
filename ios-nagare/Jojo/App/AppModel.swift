@@ -106,6 +106,7 @@ final class AppModel {
     private(set) var calmMomentTick: Int = 0
     /// Counters for the one-time experience prompt.
     @ObservationIgnored let experiencePrompt = ExperiencePromptStore()
+    var isManagingSubscription = false
     /// Bumps when a future first review becomes due, so the dock and Feed prompt refresh on time.
     private(set) var reviewAvailabilityRevision: Int = 0
     /// Bumps when follow list changes so the Following feed can refresh.
@@ -388,8 +389,9 @@ final class AppModel {
                 && !clip.hasSupportedDuration
         }
         // Only clips whose transcript was taken from the video are study material.
-        let verified = merged.filter(\.hasVerifiedTranscript)
-        let eligible = verified.isEmpty ? merged : verified
+        let reviewed = merged.compactMap(\.reviewedLesson)
+        let verified = reviewed.filter(\.hasVerifiedTranscript)
+        let eligible = verified.isEmpty ? reviewed : verified
         clips = eligible.filter(\.isStudyReady)
         var indexed = clips
         var indexedIds = Set(clips.map(\.id))
@@ -640,11 +642,14 @@ final class AppModel {
             ordered = spreadSimilar(playable.filter(\.isPortraitVideo))
                 + spreadSimilar(playable.filter { !$0.isPortraitVideo })
         }
-        if shouldPinFirstClip,
-           let first = profile.firstClipId,
-           let index = ordered.firstIndex(where: { $0.id == first }),
-           index > 0 {
-            ordered.insert(ordered.remove(at: index), at: 0)
+        if shouldPinFirstClip {
+            // The first few seconds should teach even if the promised clip fails to load.
+            ordered = ordered.filter(\.startsWithDialogue) + ordered.filter { !$0.startsWithDialogue }
+            if let promised = profile.firstClipId.flatMap(clip(id:)), promised.startsWithDialogue,
+               studyLibrary.contains(where: { $0.id == promised.id }) {
+                ordered.removeAll { $0.id == promised.id }
+                ordered.insert(promised, at: 0)
+            }
         }
         return ordered
     }
@@ -652,8 +657,9 @@ final class AppModel {
     /// Writes the current best clip onto the profile so a relaunch opens the same personal feed.
     func assignFirstClip(preservingExisting: Bool = false) {
         let ranked = forYouClips
-        if preservingExisting, let first = profile.firstClipId, ranked.contains(where: { $0.id == first }) { return }
-        let id = ranked.first?.id
+        if preservingExisting, let first = profile.firstClipId,
+           ranked.contains(where: { $0.id == first && $0.startsWithDialogue }) { return }
+        let id = (ranked.first(where: \.startsWithDialogue) ?? ranked.first)?.id
         guard profile.firstClipId != id else { return }
         profile.firstClipId = id
         save()
@@ -987,7 +993,7 @@ final class AppModel {
 
     /// Keeps the clip we named during onboarding at the front of the first session.
     private var shouldPinFirstClip: Bool {
-        guard profile.onboardingCompleted, profile.firstClipId != nil else { return false }
+        guard profile.onboardingCompleted else { return false }
         return totalWatchSeconds - profile.feedbackBaselineWatchSeconds < 30
     }
 
@@ -1308,7 +1314,6 @@ final class AppModel {
             noteWeeklyWordSaved()
             updateStreakActivity(for: Date()) { $0.wordsSaved += 1 }
             noteFirstSessionTap()
-            if persist { experiencePrompt.noteFlashcardAction() }
         }
         if persist {
             rememberTaste("save", clip: clip)
@@ -2023,7 +2028,6 @@ final class AppModel {
         }
         word.lastReviewedAt = Date()
         updateVocabularyMark(word)
-        experiencePrompt.noteFlashcardAction()
         ensureWeeklyStatsBucket()
         profile.weeklyReviewCount += 1
         updateStreakActivity(for: Date()) { $0.cardsReviewed += 1 }
@@ -2544,16 +2548,14 @@ final class AppModel {
         profile.feedbackBaselineWordCount = savedWordCount
     }
 
-    /// "How's your Jojo experience so far?" is asked exactly once, after real use: enough
-    /// meaningful feed swipes AND flashcard actions (see `FeedbackPromptConfig`). Learners who
-    /// already answered the older soft-ask count as asked. Where/when it may appear is decided
-    /// by the main tabs (calm moments only).
+    /// Learners who already saw the prompt keep their one-time dismissal.
+    /// The main tabs handle presentation at a quiet moment.
     var shouldPresentFeedbackPrompt: Bool {
         guard profile.onboardingCompleted,
               !profile.hasSubmittedFeedback,
               profile.feedbackPromptState != "completed",
               !experiencePrompt.hasShown else { return false }
-        return experiencePrompt.thresholdsMet
+        return FeedbackPromptConfig.hasEnoughStudy(streakActivity.values)
     }
 
     /// App Review requests are learner-triggered and should only be offered once.
@@ -2583,11 +2585,6 @@ final class AppModel {
         track("feedback_prompt_shown")
     }
 
-    /// A user-initiated swipe to a new clip after a real look at the previous one.
-    func noteMeaningfulSwipe() {
-        experiencePrompt.noteMeaningfulSwipe()
-    }
-
     /// Moments where nothing is playing or recording (e.g. a review just finished).
     func noteCalmMoment() {
         calmMomentTick += 1
@@ -2608,16 +2605,17 @@ final class AppModel {
     /// True when RevenueCat reports a trial cancel and we haven't surveyed this period yet.
     var shouldPresentCancellationSurvey: Bool {
         guard purchases.pendingCancellationSurvey else { return false }
-        let exp = purchases.status?.expirationDate?.timeIntervalSince1970 ?? 0
+        let exp = purchases.pendingCancellationSurveyExpiration?.timeIntervalSince1970 ?? 0
         if exp > 0, abs(profile.cancellationSurveyExpiration - exp) < 1 {
             return false
         }
         return true
     }
 
-    func markCancellationSurveyHandled() {
-        let exp = purchases.status?.expirationDate?.timeIntervalSince1970 ?? Date().timeIntervalSince1970
-        profile.cancellationSurveyExpiration = exp
+    func markCancellationSurveyHandled(expiration: Date? = nil) {
+        if let period = expiration ?? purchases.pendingCancellationSurveyExpiration {
+            profile.cancellationSurveyExpiration = period.timeIntervalSince1970
+        }
         purchases.clearCancellationSurvey()
         save()
     }

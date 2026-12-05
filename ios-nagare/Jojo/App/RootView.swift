@@ -4,6 +4,15 @@ import SwiftData
 /// Routes to onboarding/paywall until onboarding is complete AND the entitlement is active.
 struct RootView: View {
     @Environment(AppModel.self) private var app
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var showCancellationSurvey = false
+    @State private var showFeedbackInbox = false
+
+    private var canPresentCancellationSurvey: Bool {
+        app.profile.onboardingCompleted && app.shouldPresentCancellationSurvey
+            && scenePhase == .active && !app.isManagingSubscription
+            && !app.hidesMainTabBar && !app.isReviewSessionActive && !showFeedbackInbox
+    }
 
     var body: some View {
         ZStack {
@@ -17,6 +26,14 @@ struct RootView: View {
                     PaywallView {}
                         .frame(maxWidth: 560)
                 }
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    Button("Messages with Jojo", systemImage: "bubble.left.and.bubble.right") {
+                        showFeedbackInbox = true
+                    }
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .frame(minHeight: 44)
+                }
                 .environment(\.brandSurface, .night)
                 .environment(\.colorScheme, .dark)
                 .transition(.opacity)
@@ -27,6 +44,27 @@ struct RootView: View {
         }
         .animation(.easeInOut(duration: 0.4), value: app.profile.onboardingCompleted)
         .animation(.easeInOut(duration: 0.4), value: app.purchases.isSubscribed)
+        .task(id: canPresentCancellationSurvey) {
+            guard canPresentCancellationSurvey else { return }
+            try? await Task.sleep(for: .milliseconds(600))
+            guard !Task.isCancelled, canPresentCancellationSurvey else { return }
+            showCancellationSurvey = true
+        }
+        .sheet(isPresented: $showCancellationSurvey, onDismiss: {
+            if app.shouldPresentCancellationSurvey { app.markCancellationSurveyHandled() }
+        }) {
+            CancellationSurveySheet(context: .cancelled) { showCancellationSurvey = false }
+        }
+        .sheet(isPresented: $showFeedbackInbox) {
+            NavigationStack {
+                FeedbackInboxView()
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { showFeedbackInbox = false }
+                        }
+                    }
+            }
+        }
     }
 }
 
@@ -42,7 +80,6 @@ struct MainTabView: View {
     @State private var showAcquisitionSurvey = false
     @AppStorage("jojo.acquisitionPromptDismissed") private var acquisitionPromptDismissed = false
     @State private var showManualFeedback = false
-    @State private var showCancellationSurvey = false
     @Query private var savedWords: [SavedWord]
     @State private var showingExplore = false
     @State private var feedHomeRequest = 0
@@ -52,7 +89,7 @@ struct MainTabView: View {
     private let guide = GuidanceCenter.shared
 
     private var anySheetUp: Bool {
-        showFeedbackPrompt || showAcquisitionSurvey || showManualFeedback || showCancellationSurvey
+        showFeedbackPrompt || showAcquisitionSurvey || showManualFeedback
     }
 
     private var shouldOfferAcquisitionSurvey: Bool {
@@ -170,12 +207,6 @@ struct MainTabView: View {
                 break
             }
         }
-        .onChange(of: app.purchases.pendingCancellationSurvey) { _, pending in
-            guard pending, app.shouldPresentCancellationSurvey else { return }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-                showCancellationSurvey = true
-            }
-        }
         .overlay { CoachOverlay() }
         .overlay {
             ZStack {
@@ -207,11 +238,6 @@ struct MainTabView: View {
             // Counts opens only; the experience prompt shows at calm moments (see below).
             app.noteMainAppOpenAndShouldAskFeedback()
             syncGuideVisibility()
-            if app.shouldPresentCancellationSurvey {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
-                    showCancellationSurvey = true
-                }
-            }
         }
         .sheet(isPresented: $showFeedbackPrompt) {
             FeedbackFlowSheet { showFeedbackPrompt = false }
@@ -223,9 +249,6 @@ struct MainTabView: View {
         }
         .sheet(isPresented: $showManualFeedback) {
             FeedbackBoardView()
-        }
-        .sheet(isPresented: $showCancellationSurvey) {
-            CancellationSurveySheet { showCancellationSurvey = false }
         }
     }
 
@@ -270,6 +293,8 @@ struct MainTabView: View {
                   guide.tourStep == nil,
                   guide.activeTip == nil,
                   !anySheetUp,
+                  !app.isManagingSubscription,
+                  !app.shouldPresentCancellationSurvey,
                   !app.hidesMainTabBar,
                   !SpeechPractice.isListening else { return }
             if shouldOfferAcquisitionSurvey {

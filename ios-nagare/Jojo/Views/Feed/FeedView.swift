@@ -584,8 +584,7 @@ struct FeedView: View {
                             onRevealWatchChrome: { revealWatchChrome() },
                             onSkip: {
                                 guard currentId == clip.id else { return }
-                                app.noteClipSkipped(clip)
-                                mirrorUpcoming()
+                                // Moving past a playback error says nothing about the learner's taste.
                                 advance()
                             },
                             reportsCoachAnchors: true,
@@ -877,7 +876,6 @@ struct FeedView: View {
             return
         }
         guard oldId != nil, isActiveTab, dwell >= FeedbackPromptConfig.minDwellSeconds else { return }
-        app.noteMeaningfulSwipe()
         track("feed_swiped", props: ["dwell": String(Int(dwell.rounded()))])
     }
 

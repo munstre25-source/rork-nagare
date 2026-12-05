@@ -337,35 +337,39 @@ struct ClipVideoView: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.white.opacity(0.75))
                 .multilineTextAlignment(.center)
-            HStack(spacing: Spacing.s) {
-                if let url = clip.youtubeURL {
-                    Button("Open in YouTube") {
-                        openURL(url)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(Color.jojoOrange)
-                }
-                if player is YouTubeClipPlayer {
-                    Button("Try again") {
-                        Haptics.selection()
-                        (player as? YouTubeClipPlayer)?.retry()
-                    }
-                    .buttonStyle(.bordered)
-                    .tint(.white)
-                }
-                if let onSkip {
-                    Button("Skip") {
-                        Haptics.selection()
-                        onSkip()
-                    }
-                    .buttonStyle(.bordered)
-                    .tint(.white)
-                }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: Spacing.s) { recoveryButtons }
+                VStack(spacing: Spacing.xs) { recoveryButtons }
             }
         }
-        .padding(Spacing.l)
+        .padding(Spacing.s)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(.black.opacity(0.55))
+    }
+
+    @ViewBuilder
+    private var recoveryButtons: some View {
+        if let url = clip.youtubeURL {
+            Button("Open in YouTube") { openURL(url) }
+                .buttonStyle(.borderedProminent)
+                .tint(Color.jojoOrange)
+        }
+        if let player = player as? YouTubeClipPlayer {
+            Button("Try again") {
+                Haptics.selection()
+                player.retry()
+            }
+            .buttonStyle(.bordered)
+            .tint(.white)
+        }
+        if let onSkip {
+            Button("Skip") {
+                Haptics.selection()
+                onSkip()
+            }
+            .buttonStyle(.bordered)
+            .tint(.white)
+        }
     }
 
     private var sourceBadge: some View {

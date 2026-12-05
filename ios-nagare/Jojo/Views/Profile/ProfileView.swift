@@ -6,7 +6,6 @@ import Charts
 /// Progress at a glance: streak, words, time, activity and achievements. Settings live behind the gear.
 struct ProfileView: View {
     @Environment(AppModel.self) private var app
-    @Environment(\.openURL) private var openURL
     @Environment(\.marketingScrollsToTheme) private var marketingScrollsToTheme
     @Environment(\.marketingProfileAnchor) private var marketingProfileAnchor
     @Query private var words: [SavedWord]
@@ -21,8 +20,9 @@ struct ProfileView: View {
     @State private var showAchievementDetail = false
     @State private var showFeedbackBoard = false
     @State private var showFounderContact = false
-    @State private var copiedFounderEmail = false
-    private let founderEmail = "ralpayer@outlook.com"
+    @State private var copiedContact: String?
+    private let founderEmail = "jojodev1@proton.me"
+    private let founderPhone = "+254725722273"
     var onGiveFeedback: (() -> Void)? = nil
     var onAcquisitionSurvey: (() -> Void)? = nil
     var tabBarHidden: Binding<Bool> = .constant(false)
@@ -44,7 +44,7 @@ struct ProfileView: View {
 
     private var hasPushedDestination: Bool {
         showSettings || showHelp || showStreak || showLibrary || showAchievements
-            || showAchievementDetail || showFeedbackBoard || showFounderContact
+            || showAchievementDetail || showFeedbackBoard
     }
 
     private var achievements: [ProfileAchievement] {
@@ -135,8 +135,9 @@ struct ProfileView: View {
             .navigationDestination(isPresented: $showFeedbackBoard) {
                 FeedbackBoardView(embeddedInNavigation: true)
             }
-            .navigationDestination(isPresented: $showFounderContact) {
-                founderContact
+            .sheet(isPresented: $showFounderContact) {
+                NavigationStack { founderContact }
+                    .presentationDragIndicator(.visible)
             }
         }
         .fullScreenCover(item: $reviewSession) { ReviewSessionView(config: $0) }
@@ -254,8 +255,8 @@ struct ProfileView: View {
                 showHelp = true
             }
             Divider().padding(.leading, 52)
-            SettingsRow(symbol: "envelope", title: "Contact the founder") {
-                copiedFounderEmail = false
+            SettingsRow(symbol: "envelope", title: "Contact Raphael") {
+                copiedContact = nil
                 showFounderContact = true
             }
         }
@@ -265,32 +266,59 @@ struct ProfileView: View {
     private var founderContact: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Spacing.l) {
-                Text("Tell me what’s working, report a bug, or suggest something you’d like to see in Jojo.")
+                Text("I build Jojo. Send me a bug, an idea, or a question.")
                     .foregroundStyle(.secondary)
-                LabeledContent("Email", value: founderEmail)
-                Button {
-                    if let mail = URL(string: "mailto:\(founderEmail)?subject=Hi%20from%20Jojo") {
-                        openURL(mail)
-                    }
-                } label: {
-                    Label("Write an email", systemImage: "envelope")
+
+                VStack(alignment: .leading, spacing: Spacing.m) {
+                    contactDetail("Phone", value: founderPhone, symbol: "phone")
+                    Divider()
+                    contactDetail("Email", value: founderEmail, symbol: "envelope")
+                }
+                .padding(Spacing.l)
+                .cardStyle()
+
+                Link(destination: URL(string: "https://wa.me/message/HTKCO2OF2ZY3D1")!) {
+                    Label("Chat on WhatsApp", systemImage: "message")
                 }
                 .buttonStyle(PrimaryButtonStyle())
-                Button {
-                    UIPasteboard.general.string = founderEmail
-                    copiedFounderEmail = true
+
+                NavigationLink {
+                    FeedbackInboxView()
                 } label: {
-                    Label(copiedFounderEmail ? "Email copied" : "Copy email address",
-                          systemImage: copiedFounderEmail ? "checkmark" : "doc.on.doc")
+                    Label("Message Jojo privately", systemImage: "bubble.left.and.bubble.right")
                 }
             }
             .padding(Spacing.l)
         }
         .background(Color.canvas)
-        .navigationTitle("Contact the founder")
+        .navigationTitle("Contact Raphael")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.visible, for: .navigationBar)
-        .toolbar(.hidden, for: .tabBar)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Done") { showFounderContact = false }
+            }
+        }
+    }
+
+    private func contactDetail(_ title: String, value: String, symbol: String) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 4) {
+                Label(title, systemImage: symbol)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Text(value).font(.body.weight(.medium))
+                    .textSelection(.enabled)
+            }
+            Spacer()
+            Button {
+                UIPasteboard.general.string = value
+                copiedContact = value
+            } label: {
+                Image(systemName: copiedContact == value ? "checkmark" : "doc.on.doc")
+                    .frame(minWidth: 44, minHeight: 44)
+            }
+            .accessibilityLabel(copiedContact == value ? "\(title) copied" : "Copy \(title.lowercased())")
+        }
     }
 
     private var watchText: String {

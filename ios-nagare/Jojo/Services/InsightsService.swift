@@ -41,8 +41,8 @@ actor InsightsService {
         }
     }
 
-    /// Private feedback note. `anonymous` stores no app or user id with the note (so it can't be
-    /// answered). App version, OS version and device class are attached so bugs can be reproduced.
+    /// Private feedback. Anonymous notes can receive replies in a conversation that
+    /// does not expose the learner's account to the developer.
     func submitFeedback(
         enjoyed: Bool?,
         category: String?,
@@ -56,6 +56,7 @@ actor InsightsService {
             "message": message,
             "source": source,
             "anonymous": anonymous,
+            "allow_reply": enjoyed != true,
             "app_version": AnalyticsContext.appVersion,
             "build": AnalyticsContext.build,
             "os_version": AnalyticsContext.osVersion,
@@ -63,7 +64,10 @@ actor InsightsService {
         ]
         if let enjoyed { body["enjoyed"] = enjoyed }
         if let category, !category.isEmpty { body["category"] = category }
-        return await send(method: "POST", path: "functions/v1/submit-feedback", appUserId: appUserId, body: body) != nil
+        return await send(
+            method: "POST", path: "functions/v1/submit-feedback", appUserId: appUserId, body: body,
+            requiresSession: enjoyed != true
+        ) != nil
     }
 
     func loadFeedbackBoard(appUserId: String) async -> [FeedbackPost]? {
@@ -161,18 +165,24 @@ actor InsightsService {
     }
 
     func loadDirectMessages(appUserId: String) async -> [DirectMessage]? {
-        guard let data = await send(method: "GET", path: "functions/v1/direct-messages", appUserId: appUserId, body: nil) else {
+        guard let data = await send(
+            method: "GET", path: "functions/v1/direct-messages", appUserId: appUserId, body: nil,
+            requiresSession: true
+        ) else {
             return nil
         }
         return try? Self.decoder.decode(DirectMessageList.self, from: data).messages
     }
 
-    func sendDirectMessage(body: String, appUserId: String) async -> DirectMessage? {
+    func sendDirectMessage(body: String, appUserId: String, feedbackId: Int? = nil) async -> DirectMessage? {
+        var payload: [String: Any] = ["body": body]
+        if let feedbackId { payload["feedback_id"] = feedbackId }
         guard let data = await send(
             method: "POST",
             path: "functions/v1/direct-messages",
             appUserId: appUserId,
-            body: ["body": body]
+            body: payload,
+            requiresSession: true
         ) else { return nil }
         return try? Self.decoder.decode(DirectMessageEnvelope.self, from: data).message
     }
@@ -184,7 +194,8 @@ actor InsightsService {
         path: String,
         appUserId: String,
         query: [URLQueryItem] = [],
-        body: [String: Any]?
+        body: [String: Any]?,
+        requiresSession: Bool = false
     ) async -> Data? {
         guard Secrets.isSupabaseConfigured,
               let base = URL(string: Secrets.supabaseURL) else { return nil }
@@ -198,7 +209,13 @@ actor InsightsService {
         request.setValue(Secrets.supabaseAnonKey, forHTTPHeaderField: "apikey")
         // The anonymous session (when one exists) lets the server verify who votes and posts;
         // the legacy app id header stays for older servers and session-less installs.
-        let token = await SupabaseAuth.shared.existingSession()?.accessToken ?? Secrets.supabaseAnonKey
+        let token: String
+        if requiresSession {
+            guard let session = try? await SupabaseAuth.shared.validSession() else { return nil }
+            token = session.accessToken
+        } else {
+            token = await SupabaseAuth.shared.existingSession()?.accessToken ?? Secrets.supabaseAnonKey
+        }
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(await AnalyticsContext.environment(), forHTTPHeaderField: "x-jojo-environment")
@@ -242,6 +259,7 @@ struct FeedbackPost: Identifiable, Codable, Hashable, Sendable {
     var voted: Bool
     /// under_review / planned / in_progress / completed / declined. Optional for older payloads.
     var status: String?
+    var fromJojo: Bool?
 }
 
 struct FeedbackBoardPage: Codable, Sendable {
@@ -254,6 +272,7 @@ struct FeedbackComment: Identifiable, Codable, Hashable, Sendable {
     var id: Int
     var body: String
     var createdAt: Date
+    var fromJojo: Bool?
 }
 
 struct FeedbackPostDetail: Codable, Sendable {
@@ -284,6 +303,7 @@ struct DirectMessage: Identifiable, Codable, Hashable, Sendable {
     var sender: String
     var body: String
     var createdAt: Date
+    var feedbackId: Int?
 }
 
 private struct DirectMessageList: Codable {

@@ -21,30 +21,47 @@ struct GuidanceAndFeedbackTests {
 
     // MARK: Experience prompt
 
-    @Test func thresholdsNeedBothSwipesAndFlashcards() {
-        let swipes = FeedbackPromptConfig.minMeaningfulSwipes
-        let cards = FeedbackPromptConfig.minFlashcardActions
-        #expect(!ExperiencePromptStore.thresholdsMet(swipes: swipes - 1, flashcardActions: cards))
-        #expect(!ExperiencePromptStore.thresholdsMet(swipes: swipes, flashcardActions: cards - 1))
-        #expect(ExperiencePromptStore.thresholdsMet(swipes: swipes, flashcardActions: cards))
+    @Test func feedbackRequiresSubstantialStudyOnSeparateDays() {
+        var first = StreakDayActivity()
+        first.videoSeconds = 900
+        var second = StreakDayActivity()
+        second.wordsSaved = 10
+        second.streakFreezeSeconds = 900
+        #expect(!FeedbackPromptConfig.hasEnoughStudy([first, second]))
+
+        second.videoSeconds = 120
+        #expect(FeedbackPromptConfig.hasEnoughStudy([first, second]))
+
+        first.videoSeconds = 0
+        second.videoSeconds = 0
+        first.cardsReviewed = 9
+        second.cardsReviewed = 3
+        #expect(FeedbackPromptConfig.hasEnoughStudy([first, second]))
+        #expect(!FeedbackPromptConfig.hasEnoughStudy([first]))
     }
 
-    @Test func promptCountsUntilShownThenStops() {
-        let store = ExperiencePromptStore(defaults: freshDefaults())
-        for _ in 0..<FeedbackPromptConfig.minMeaningfulSwipes { store.noteMeaningfulSwipe() }
-        #expect(!store.thresholdsMet)
-        for _ in 0..<FeedbackPromptConfig.minFlashcardActions { store.noteFlashcardAction() }
-        #expect(store.thresholdsMet)
-
+    @Test func promptDismissalPersistsUntilReset() {
+        let defaults = freshDefaults()
+        let store = ExperiencePromptStore(defaults: defaults)
+        #expect(!store.hasShown)
         store.markShown()
-        let before = store.meaningfulSwipes
-        store.noteMeaningfulSwipe()
-        #expect(store.meaningfulSwipes == before)
-        #expect(store.hasShown)
-
+        #expect(ExperiencePromptStore(defaults: defaults).hasShown)
         store.reset()
         #expect(!store.hasShown)
-        #expect(store.meaningfulSwipes == 0)
+    }
+
+    @Test func reviewedStarterLessonsKeepHonestAudioCues() throws {
+        let clips = ContentLibrary.loadSeedClips()
+        let convenienceStore = try #require(clips.first { $0.id == "immersion-konbini-sayaka" }?.reviewedLesson)
+        let repeatedQuestion = convenienceStore.lines.filter { $0.text == "こちらあたためますか？" }
+        #expect(repeatedQuestion.count == 2)
+        #expect(repeatedQuestion.last?.timing == "line")
+        #expect(convenienceStore.reviewedLesson == convenienceStore)
+
+        let coffee = try #require(clips.first { $0.id == "immersion-komeda-order" })
+        #expect(coffee.reviewedLesson == nil)
+        let lateCaptions = try #require(clips.first { $0.id == "immersion-r34OGOpTOs0-5-45" })
+        #expect(!lateCaptions.startsWithDialogue)
     }
 
     // MARK: Analytics sanitizer

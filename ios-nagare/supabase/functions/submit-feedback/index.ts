@@ -5,8 +5,9 @@ import { feedbackIdentity } from "../_shared/feedback.ts";
 import { cleanText, FEEDBACK_CATEGORIES, FEEDBACK_SOURCES } from "../_shared/analytics.ts";
 
 /**
- * Private inbox. Only the developer dashboard reads these rows; they never reach the public board.
- * `anonymous: true` stores no app or user identifier with the note (rate limits still apply).
+ * Private feedback appears in the developer dashboard and its owner's inbox, never on the public board.
+ * Anonymous notes hide the owner from the operator. Legacy clients only attach an inbox
+ * address when the learner chooses the replyable mode.
  */
 type Body = {
   enjoyed?: boolean | null;
@@ -14,13 +15,14 @@ type Body = {
   message?: string;
   source?: string;
   anonymous?: boolean;
+  allow_reply?: boolean;
   app_version?: string;
   build?: string;
   os_version?: string;
   device_class?: string;
 };
 
-Deno.serve(async (req) => {
+export async function handler(req: Request): Promise<Response> {
   if (req.method === "OPTIONS") return corsPreflight();
   if (req.method !== "POST") return errorResponse(405, "Method not allowed");
 
@@ -31,15 +33,18 @@ Deno.serve(async (req) => {
     if (!identity) return errorResponse(400, "Missing identity");
 
     const body = await readJson<Body>(req);
-    const enjoyed = typeof body.enjoyed === "boolean" ? body.enjoyed : null;
+    const answer = typeof body.enjoyed === "boolean" ? body.enjoyed : null;
     const categoryRaw = (body.category ?? "").trim().toLowerCase();
     const category = categoryRaw && FEEDBACK_CATEGORIES.has(categoryRaw) ? categoryRaw : null;
     const message = (body.message ?? "").trim().slice(0, 2000);
-    const source = FEEDBACK_SOURCES.has(body.source ?? "") ? body.source! : null;
+    const source = category?.startsWith("cancel_") ? "cancellation" :
+      FEEDBACK_SOURCES.has(body.source ?? "") ? body.source! : null;
     const anonymous = body.anonymous === true;
     const environment = req.headers.get("x-jojo-environment") === "production" ? "production" : "test";
 
     const isCancellation = category?.startsWith("cancel_") === true;
+    const enjoyed = isCancellation ? null : answer;
+    const replyUserId = !anonymous || body.allow_reply === true ? identity.userId : null;
     if (enjoyed === false && !message && !category) return errorResponse(400, "Tell us a bit more");
     if (enjoyed === null && !message && !isCancellation) return errorResponse(400, "Message required");
 
@@ -52,8 +57,8 @@ Deno.serve(async (req) => {
     if (userGate.data !== true || ipGate.data !== true) return errorResponse(429, "Too many requests");
 
     const { error } = await sb.from("feedback_items").insert({
-      app_user_id: anonymous ? "anonymous" : (identity.appUserId ?? identity.key),
-      user_id: anonymous ? null : identity.userId,
+      app_user_id: anonymous ? "anonymous" : identity.key,
+      user_id: replyUserId,
       enjoyed,
       category,
       message: message || (enjoyed === true ? "Enjoying the app" : ""),
@@ -68,21 +73,12 @@ Deno.serve(async (req) => {
     });
     if (error) return errorResponse(500, "Failed to save feedback");
 
-    // Named notes open a private Messages thread so the developer can reply. Anonymous notes can't.
-    if (!anonymous && enjoyed !== true && message && identity.appUserId) {
-      const note = category ? `[${category}] ${message}` : message;
-      await sb.from("direct_messages").insert({
-        app_user_id: identity.appUserId,
-        sender: "user",
-        body: note.slice(0, 2000),
-        environment,
-      });
-    }
-
-    return jsonResponse({ ok: true, can_reply: !anonymous && Boolean(identity.appUserId) });
+    return jsonResponse({ ok: true, can_reply: Boolean(replyUserId) && enjoyed !== true });
   } catch (e) {
     const msg = e instanceof Error ? e.message : "Unknown error";
     if (msg.startsWith("Missing required env")) return errorResponse(500, "Server misconfigured");
     return errorResponse(400, "Invalid request");
   }
-});
+}
+
+if (import.meta.main) Deno.serve(handler);

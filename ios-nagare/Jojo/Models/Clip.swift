@@ -207,6 +207,39 @@ nonisolated struct Clip: Codable, Hashable, Identifiable, Sendable {
 
     var isPortraitVideo: Bool { videoOrientation == "portrait" }
 
+    var startsWithDialogue: Bool {
+        guard let first = lines.first else { return false }
+        return first.start <= 4
+    }
+
+    /// Correct older catalog rows until the published transcripts are refreshed.
+    var reviewedLesson: Clip? {
+        // This edit of the Komeda source uses editorial captions over different speech.
+        if id == "immersion-komeda-order", videoId == "YtvaKiCj84M",
+           lines.first?.text.contains("お得なモーニングの注文方法") == true {
+            return nil
+        }
+        // The author repeats this question over a second shot. The sentence window is
+        // verified, while individual word timings for the repeat are unavailable.
+        guard id == "immersion-konbini-sayaka", videoId == "goM53XUkblA",
+              (sourceStartSec ?? 0) == 0, durationSec >= 11.5,
+              let index = lines.firstIndex(where: { $0.text == "こちらあたためますか？" && $0.end == 6 }),
+              lines[safe: index + 1]?.start == 11.5 else { return self }
+        var clip = self
+        var repeated = lines[index]
+        repeated.start = 7.2
+        repeated.end = 10.6
+        repeated.timing = "line"
+        repeated.tokens = repeated.tokens.map { token in
+            var token = token
+            token.start = repeated.start
+            token.end = repeated.end
+            return token
+        }
+        clip.lines.insert(repeated, at: index + 1)
+        return clip
+    }
+
     /// Clips produced by the catalog pipeline. Their lines were taken from the video itself.
     var hasVerifiedTranscript: Bool {
         id.hasPrefix("immersion-") || ["ai_v3", "caption", "local"].contains(reviewTier ?? "")

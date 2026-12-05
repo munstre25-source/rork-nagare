@@ -1,5 +1,7 @@
 "use client";
 
+import { JojoPublicBoard } from "./JojoPublicBoard";
+
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CatalogPipeline } from "./CatalogPipeline";
 import { AppStoreReviews } from "./AppStoreReviews";
@@ -11,6 +13,8 @@ type FeedbackItem = {
   enjoyed: boolean | null;
   category: string | null;
   message: string;
+  source?: string | null;
+  can_reply?: boolean;
   status: string;
   created_at: string;
 };
@@ -63,9 +67,28 @@ type InsightsPayload = {
 
 type ThreadEntry = { key: string; at: string; from: "user" | "jojo"; text: string };
 
-type Thread = { appUserId: string; entries: ThreadEntry[]; latest: string };
+type Thread = { appUserId: string; entries: ThreadEntry[]; latest: string; canReply: boolean };
 
-type InsightsPage = "overview" | "learning" | "categories" | "acquisition" | "playback" | "pipeline" | "messages" | "feedback" | "reviews";
+const feedbackReasons: Record<string, string> = {
+  bug: "Bug",
+  content: "Content quality",
+  learning: "Learning experience",
+  feature: "Missing feature",
+  performance: "Performance",
+  general: "Other",
+  cancel_price: "Too expensive",
+  cancel_time: "Not enough time",
+  cancel_content: "Content wasn’t a fit",
+  cancel_hard: "App felt confusing",
+  cancel_curious: "Just exploring the trial",
+  cancel_other: "Other reason",
+};
+
+function feedbackReason(category: string) {
+  return feedbackReasons[category] ?? category.replaceAll("_", " ");
+}
+
+type InsightsPage = "overview" | "learning" | "categories" | "acquisition" | "playback" | "pipeline" | "messages" | "feedback" | "public-board" | "reviews";
 const pages: { id: InsightsPage; label: string; group: string; description: string }[] = [
   { id: "overview", label: "Overview", group: "Understand", description: "The health of Jojo at a glance" },
   { id: "learning", label: "Learning", group: "Understand", description: "Video and study engagement" },
@@ -74,7 +97,8 @@ const pages: { id: InsightsPage; label: string; group: string; description: stri
   { id: "playback", label: "Playback", group: "Understand", description: "Video failures and app errors" },
   { id: "pipeline", label: "Pipeline", group: "Operate", description: "Catalog discovery, quality checks, queue and publication history" },
   { id: "messages", label: "Messages", group: "Respond", description: "Private learner conversations" },
-  { id: "feedback", label: "Feedback", group: "Respond", description: "Review and resolve app feedback" },
+  { id: "public-board", label: "Public board", group: "Respond", description: "Join the same discussions learners see in Jojo" },
+  { id: "feedback", label: "Private feedback", group: "Respond", description: "Review learner surveys and reply privately" },
   { id: "reviews", label: "App Store", group: "Respond", description: "Public reviews and replies" },
 ];
 
@@ -85,7 +109,9 @@ function pageFromURL(): InsightsPage {
 
 function buildThreads(items: FeedbackItem[], messages: DirectMessage[]): Thread[] {
   const ids = new Set<string>();
-  for (const item of items) if (item.app_user_id !== "anonymous") ids.add(item.app_user_id);
+  for (const item of items) {
+    if (item.app_user_id !== "anonymous" && item.enjoyed !== true) ids.add(item.app_user_id);
+  }
   for (const message of messages) ids.add(message.app_user_id);
   const copied = new Map<string, Set<string>>();
   for (const message of messages) {
@@ -98,11 +124,12 @@ function buildThreads(items: FeedbackItem[], messages: DirectMessage[]): Thread[
     .map((appUserId) => {
       const entries: ThreadEntry[] = [];
       for (const item of items) {
-        if (item.app_user_id !== appUserId) continue;
-        const text = item.message || (item.enjoyed === true ? "Enjoying the app" : "Feedback submitted");
-        const labeled = item.category ? `[${item.category}] ${text}` : text;
+        if (item.app_user_id !== appUserId || item.enjoyed === true) continue;
+        const text = item.message || (item.category ? "" : "No reason was recorded.");
+        const labeled = item.category ? `[${feedbackReason(item.category)}] ${text}`.trim() : text;
         const known = copied.get(appUserId);
-        if (known?.has(text) || known?.has(labeled)) continue;
+        const legacyLabel = item.category ? `[${item.category}] ${text}` : text;
+        if (known?.has(text) || known?.has(legacyLabel)) continue;
         entries.push({ key: `f-${item.id}`, at: item.created_at, from: "user", text: labeled });
       }
       for (const message of messages) {
@@ -115,7 +142,10 @@ function buildThreads(items: FeedbackItem[], messages: DirectMessage[]): Thread[
         });
       }
       entries.sort((a, b) => a.at.localeCompare(b.at));
-      return { appUserId, entries, latest: entries.at(-1)?.at ?? "" };
+      const canReply = items.some((item) => item.app_user_id === appUserId && item.can_reply) ||
+        ((appUserId.startsWith("u:") || appUserId.startsWith("feedback:")) &&
+          messages.some((item) => item.app_user_id === appUserId));
+      return { appUserId, entries, canReply, latest: entries.at(-1)?.at ?? "" };
     })
     .filter((thread) => thread.entries.length > 0)
     .sort((a, b) => b.latest.localeCompare(a.latest));
@@ -129,6 +159,9 @@ export function JojoInsightsDashboard() {
   const [messageQuery, setMessageQuery] = useState("");
   const [messageReplyFilter, setMessageReplyFilter] = useState<"all" | "needs-reply">("all");
   const [feedbackQuery, setFeedbackQuery] = useState("");
+  const [feedbackType, setFeedbackType] = useState<"" | "negative" | "cancellation">("");
+  const [replyingTo, setReplyingTo] = useState<number | null>(null);
+  const [lastRepliedTo, setLastRepliedTo] = useState<number | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
@@ -231,20 +264,24 @@ export function JojoInsightsDashboard() {
     }
   }
 
-  async function sendReply(appUserId: string) {
-    const message = (drafts[appUserId] ?? "").trim();
-    if (!message) return;
-    setSendingTo(appUserId);
+  async function sendReply(draftKey: string, target: { app_user_id: string } | { feedback_id: number }) {
+    const message = (drafts[draftKey] ?? "").trim();
+    if (!message || sendingTo) return;
+    setSendingTo(draftKey);
     setError("");
     try {
       const res = await fetch("/hq/jojo-insights/api", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ app_user_id: appUserId, message }),
+        body: JSON.stringify({ ...target, message }),
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
-      setDrafts((current) => ({ ...current, [appUserId]: "" }));
+      setDrafts((current) => ({ ...current, [draftKey]: "" }));
+      if ("feedback_id" in target) {
+        setLastRepliedTo(target.feedback_id);
+        setReplyingTo(null);
+      }
       await load();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Reply failed");
@@ -256,13 +293,15 @@ export function JojoInsightsDashboard() {
   const bySource = Object.entries(data?.metrics?.acquisition?.by_source ?? {}).sort((a, b) => b[1] - a[1]);
   const threads = buildThreads(data?.feedback.items ?? [], data?.messages ?? []);
   const visibleThreads = threads.filter((thread) => {
-    if (messageReplyFilter === "needs-reply" && thread.entries.at(-1)?.from !== "user") return false;
+    if (messageReplyFilter === "needs-reply" && (!thread.canReply || thread.entries.at(-1)?.from !== "user")) return false;
     const query = messageQuery.trim().toLocaleLowerCase();
     return !query || thread.appUserId.toLocaleLowerCase().includes(query) ||
       thread.entries.some((entry) => entry.text.toLocaleLowerCase().includes(query));
   });
   const visibleFeedback = (data?.feedback.items ?? []).filter((item) => {
     if (status && item.status !== status) return false;
+    if (feedbackType === "negative" && (item.enjoyed !== false || item.source === "cancellation")) return false;
+    if (feedbackType === "cancellation" && item.source !== "cancellation") return false;
     const query = feedbackQuery.trim().toLocaleLowerCase();
     return !query || item.app_user_id.toLocaleLowerCase().includes(query) ||
       item.message.toLocaleLowerCase().includes(query) || Boolean(item.category?.toLocaleLowerCase().includes(query));
@@ -514,7 +553,11 @@ export function JojoInsightsDashboard() {
           ) : (
             visibleThreads.map((thread) => (
               <article key={thread.appUserId} className="rounded-xl border border-white/10 bg-[#12151c] p-4">
-                <p className="break-all text-xs text-white/40">{thread.appUserId}</p>
+                <p className="break-all text-xs text-white/40">
+                  {thread.appUserId.startsWith("feedback:")
+                    ? `Anonymous · Feedback #${thread.appUserId.slice("feedback:".length)}`
+                    : thread.appUserId}
+                </p>
                 <div className="mt-3 space-y-2">
                   {thread.entries.map((entry) => (
                     <div
@@ -533,11 +576,11 @@ export function JojoInsightsDashboard() {
                     </div>
                   ))}
                 </div>
-                <form
+                {thread.canReply ? <form
                   className="mt-3 flex gap-2"
                   onSubmit={(event) => {
                     event.preventDefault();
-                    void sendReply(thread.appUserId);
+                    void sendReply(thread.appUserId, { app_user_id: thread.appUserId });
                   }}
                 >
                   <input
@@ -555,12 +598,14 @@ export function JojoInsightsDashboard() {
                   >
                     {sendingTo === thread.appUserId ? "Sending…" : "Send"}
                   </button>
-                </form>
+                </form> : <p className="mt-3 text-xs text-white/45">This older conversation has no verified reply address.</p>}
               </article>
             ))
           )}
         </div>
       </section> : null}
+
+      {page === "public-board" ? <JojoPublicBoard /> : null}
 
       {page === "feedback" ? <div className="grid gap-3 sm:grid-cols-3">
         <Stat label="Recent feedback" value={data?.feedback.total ?? "—"} />
@@ -573,6 +618,13 @@ export function JojoInsightsDashboard() {
           <h2 className="text-lg font-semibold text-white">Feedback</h2>
           <input aria-label="Search feedback" value={feedbackQuery} onChange={(event) => setFeedbackQuery(event.target.value)}
             placeholder="Search feedback" className="min-w-0 rounded-lg border border-white/10 bg-[#0c0e13] px-3 py-2 text-sm text-white" />
+          <select aria-label="Filter feedback type" value={feedbackType}
+            onChange={(e) => setFeedbackType(e.target.value as typeof feedbackType)}
+            className="rounded-lg border border-white/10 bg-[#0c0e13] px-3 py-2 text-sm text-white">
+            <option value="">All feedback</option>
+            <option value="negative">Negative experience</option>
+            <option value="cancellation">Trial feedback</option>
+          </select>
           <select
             value={status}
             onChange={(e) => setStatus(e.target.value)}
@@ -596,15 +648,39 @@ export function JojoInsightsDashboard() {
                       tone={item.enjoyed === true ? "yes" : item.enjoyed === false ? "no" : "neutral"}
                       label={item.enjoyed === true ? "Yes" : item.enjoyed === false ? "No" : "—"}
                     />
-                    {item.category ? <Pill tone="neutral" label={item.category} /> : null}
+                    {item.app_user_id === "anonymous" || item.app_user_id.startsWith("feedback:")
+                      ? <Pill tone="neutral" label="Anonymous" /> : null}
+                    {item.source === "cancellation" ? <Pill tone="neutral" label="Trial feedback" /> : null}
+                    {item.category ? <Pill tone="neutral" label={feedbackReason(item.category)} /> : null}
                     <Pill tone="neutral" label={item.status} />
                   </div>
                   <span className="text-xs text-white/45">{new Date(item.created_at).toLocaleString()}</span>
                 </div>
-                <p className="whitespace-pre-wrap text-sm text-white/90">{item.message}</p>
-                <p className="mt-2 break-all text-xs text-white/40">{item.app_user_id}</p>
-                {item.app_user_id === "anonymous" ? (
-                  <p className="mt-2 text-xs text-white/45">Anonymous feedback cannot receive a private reply.</p>
+                <p className="whitespace-pre-wrap text-sm text-white/90">
+                  {item.message || (item.category ? "No additional details." : "No reason was recorded.")}
+                </p>
+                {lastRepliedTo === item.id ? <p role="status" className="mt-2 text-xs text-green-300">Private reply sent.</p> : null}
+                {item.can_reply ? (
+                  replyingTo === item.id ? <form className="mt-3 space-y-2" onSubmit={(event) => {
+                    event.preventDefault();
+                    void sendReply(`feedback-${item.id}`, { feedback_id: item.id });
+                  }}>
+                    <textarea aria-label="Private reply" maxLength={2000} rows={3}
+                      value={drafts[`feedback-${item.id}`] ?? ""}
+                      onChange={(event) => setDrafts((current) => ({ ...current, [`feedback-${item.id}`]: event.target.value }))}
+                      placeholder="What happened, or what would have made Jojo more helpful?"
+                      className="w-full rounded-lg border border-white/10 bg-[#0c0e13] px-3 py-2 text-sm text-white" />
+                    <button type="submit" disabled={Boolean(sendingTo) || !(drafts[`feedback-${item.id}`] ?? "").trim()}
+                      className="rounded-full bg-[#ff6b00] px-4 py-2 text-sm font-bold text-black disabled:opacity-50">
+                      {sendingTo === `feedback-${item.id}` ? "Sending…" : "Send private reply"}
+                    </button>
+                    <button type="button" onClick={() => setReplyingTo(null)} className="ml-3 text-sm text-white/65">Close</button>
+                  </form> : <button type="button" onClick={() => setReplyingTo(item.id)}
+                    className="mt-3 rounded-full bg-[#ff6b00]/15 px-3 py-1.5 text-xs font-semibold text-[#ffab70]">Reply privately</button>
+                ) : item.enjoyed !== true ? (
+                  <p className="mt-2 text-xs text-white/45">
+                    {item.app_user_id === "anonymous" ? "This older anonymous note has no reply address." : "Earlier feedback has no verified reply address."}
+                  </p>
                 ) : null}
                 <div className="mt-3 flex flex-wrap gap-2">
                   {(["reviewed", "done", "new"] as const).map((s) => (

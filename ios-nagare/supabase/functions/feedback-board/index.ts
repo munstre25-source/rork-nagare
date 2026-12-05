@@ -1,7 +1,8 @@
 import { corsPreflight, errorResponse, jsonResponse, readJson } from "../_shared/http.ts";
 import { requireEnv, utcDayString } from "../_shared/env.ts";
 import { serviceClient } from "../_shared/supabase.ts";
-import { feedbackIdentity } from "../_shared/feedback.ts";
+import { requireAdmin } from "../_shared/admin.ts";
+import { BOARD_STAFF_KEY, feedbackIdentity } from "../_shared/feedback.ts";
 import { BOARD_SORTS, cleanSearch, cleanText, REPORT_REASONS } from "../_shared/analytics.ts";
 import { filterMessage, screenPublicText } from "../_shared/moderation.ts";
 
@@ -32,6 +33,7 @@ type PostRow = {
   comment_count: number;
   created_at: string;
   voted?: boolean;
+  app_user_id?: string;
 };
 
 function stamp(value: string): string {
@@ -51,6 +53,7 @@ function publicPost(row: PostRow, voted: boolean) {
     comment_count: row.comment_count,
     created_at: stamp(row.created_at),
     voted,
+    from_jojo: row.app_user_id === BOARD_STAFF_KEY,
   };
 }
 
@@ -59,13 +62,20 @@ async function blockedAuthors(sb: ReturnType<typeof serviceClient>, viewer: stri
   return new Set((data ?? []).map((row: { blocked_author: string }) => row.blocked_author));
 }
 
-Deno.serve(async (req) => {
+export async function handler(req: Request) {
   if (req.method === "OPTIONS") return corsPreflight();
 
   try {
     requireEnv("SUPABASE_URL");
     const sb = serviceClient();
-    const identity = await feedbackIdentity(req, sb);
+    const adminToken = Deno.env.get("ADMIN_TOKEN")?.trim();
+    const adminHeader = req.headers.has("x-admin-token");
+    if (adminHeader && (!adminToken || !requireAdmin(req, adminToken))) {
+      return errorResponse(401, "Unauthorized");
+    }
+    const identity = adminHeader
+      ? { key: BOARD_STAFF_KEY, ipHash: BOARD_STAFF_KEY }
+      : await feedbackIdentity(req, sb);
     if (!identity) return errorResponse(400, "Missing identity");
 
     if (req.method === "GET") {
@@ -97,7 +107,7 @@ Deno.serve(async (req) => {
           post: publicPost(post as PostRow, Boolean(vote)),
           comments: (comments ?? [])
             .filter((row) => !blocked.has(row.app_user_id))
-            .map((row) => ({ id: row.id, body: row.body, created_at: stamp(row.created_at) })),
+            .map((row) => ({ id: row.id, body: row.body, created_at: stamp(row.created_at), from_jojo: row.app_user_id === BOARD_STAFF_KEY })),
         });
       }
 
@@ -117,17 +127,22 @@ Deno.serve(async (req) => {
       if (error) return errorResponse(500, "Failed to load board");
       const rows = (data ?? []) as PostRow[];
       const page = rows.slice(0, limit);
-      let visible = page;
-      const blocked = await blockedAuthors(sb, identity.key);
-      if (blocked.size > 0 && page.length > 0) {
-        const { data: authors } = await sb.from("feedback_posts").select("id, app_user_id").in("id", page.map((r) => r.id));
-        const hiddenIds = new Set(
-          (authors ?? []).filter((a: { app_user_id: string }) => blocked.has(a.app_user_id)).map((a: { id: number }) => a.id),
-        );
-        visible = page.filter((row) => !hiddenIds.has(row.id));
-      }
+      const [{ data: authors, error: authorError }, blocked] = await Promise.all([
+        page.length
+          ? sb.from("feedback_posts").select("id, app_user_id").in("id", page.map((row) => row.id))
+          : Promise.resolve({ data: [], error: null }),
+        blockedAuthors(sb, identity.key),
+      ]);
+      if (authorError) return errorResponse(500, "Failed to load board authors");
+      const authorById = new Map((authors ?? []).map((author) => [author.id, author.app_user_id]));
+      const visible = page.flatMap((row) => {
+        const author = authorById.get(row.id);
+        return author && !blocked.has(author)
+          ? [publicPost({ ...row, app_user_id: author }, row.voted === true)]
+          : [];
+      });
       return jsonResponse({
-        posts: visible.map((row) => publicPost(row, row.voted === true)),
+        posts: visible,
         has_more: rows.length > limit,
         next_offset: offset + page.length,
       });
@@ -160,7 +175,7 @@ Deno.serve(async (req) => {
         .select("id, category, title, body, status, vote_count, comment_count, created_at")
         .single();
       if (error || !data) return errorResponse(500, "Failed to post");
-      return jsonResponse({ post: publicPost(data as PostRow, false) });
+      return jsonResponse({ post: publicPost({ ...data, app_user_id: identity.key } as PostRow, false) });
     }
 
     if (action === "report_comment" || action === "block") {
@@ -241,7 +256,7 @@ Deno.serve(async (req) => {
         .eq("post_id", postId);
       if (count != null) await sb.from("feedback_posts").update({ comment_count: count }).eq("id", postId);
       return jsonResponse({
-        comment: { id: data.id, body: data.body, created_at: stamp(data.created_at) },
+        comment: { id: data.id, body: data.body, created_at: stamp(data.created_at), from_jojo: identity.key === BOARD_STAFF_KEY },
         comment_count: count ?? 0,
       });
     }
@@ -252,4 +267,6 @@ Deno.serve(async (req) => {
     if (message.startsWith("Missing required env")) return errorResponse(500, "Server misconfigured");
     return errorResponse(400, "Invalid request");
   }
-});
+}
+
+if (import.meta.main) Deno.serve(handler);

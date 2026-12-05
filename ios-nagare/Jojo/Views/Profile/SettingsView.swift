@@ -451,6 +451,8 @@ struct SettingsSectionsCard: View {
     @State private var showGoalPicker: Bool = false
     @State private var showStudyDataSources = false
     @State private var showManageSubs: Bool = false
+    @State private var showTrialQuestionnaire = false
+    @State private var managementTrialExpiration: Date?
     @State private var showCustomerCenter: Bool = false
     @State private var restoreMessage: String?
     @State private var confirmDeleteAccount: Bool = false
@@ -610,7 +612,13 @@ struct SettingsSectionsCard: View {
             SettingsRow(symbol: "target", title: "Daily goal", value: "\(app.profile.dailyGoalMinutes) min") { showGoalPicker = true }
             Divider().padding(.leading, 52)
             SettingsRow(symbol: "star", title: "Manage Subscription", value: planText) {
-                if app.purchases.isConfigured { showCustomerCenter = true } else { showManageSubs = true }
+                app.isManagingSubscription = true
+                if let status = app.purchases.status, status.isInTrial {
+                    managementTrialExpiration = status.expirationDate
+                    showTrialQuestionnaire = true
+                } else {
+                    openSubscriptionManagement()
+                }
             }
             Divider().padding(.leading, 52)
             SettingsRow(symbol: "clock.arrow.circlepath", title: "Restore Purchases") {
@@ -676,8 +684,18 @@ struct SettingsSectionsCard: View {
         }) {
             SubtitleLearningSettingsSheet()
         }
+        .sheet(isPresented: $showTrialQuestionnaire, onDismiss: openSubscriptionManagement) {
+            CancellationSurveySheet(context: .managingTrial(expiration: managementTrialExpiration)) {
+                showTrialQuestionnaire = false
+            }
+        }
         .manageSubscriptionsSheet(isPresented: $showManageSubs)
-        .sheet(isPresented: $showCustomerCenter) { JojoCustomerCenter() }
+        .onChange(of: showManageSubs) { wasPresented, presented in
+            if wasPresented && !presented { finishSubscriptionManagement() }
+        }
+        .sheet(isPresented: $showCustomerCenter, onDismiss: finishSubscriptionManagement) {
+            JojoCustomerCenter()
+        }
         .alert("Restore Purchases", isPresented: Binding(get: { restoreMessage != nil }, set: { if !$0 { restoreMessage = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {
@@ -688,6 +706,15 @@ struct SettingsSectionsCard: View {
         } message: {
             Text("This permanently erases words, decks, watch history, and settings on this device, deletes the synced vocab, speaking practice, and video requests stored for this device, and returns you to onboarding. To cancel Jojo Pro, use Manage Subscription or Settings → Apple ID → Subscriptions.")
         }
+    }
+
+    private func openSubscriptionManagement() {
+        if app.purchases.isConfigured { showCustomerCenter = true } else { showManageSubs = true }
+    }
+
+    private func finishSubscriptionManagement() {
+        app.isManagingSubscription = false
+        Task { await app.purchases.refreshCustomerInfo(force: true) }
     }
 
     private func settingsHeader(_ title: String) -> some View {

@@ -176,7 +176,9 @@ struct FeedbackFlowSheet: View {
         message.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private var canSend: Bool { category != nil && !isSubmitting }
+    private var canSend: Bool {
+        category != nil && (category != .general || !trimmedMessage.isEmpty) && !isSubmitting
+    }
 
     private var negativePage: some View {
         ScrollView {
@@ -196,7 +198,7 @@ struct FeedbackFlowSheet: View {
                 }
 
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Tell us more (optional)")
+                    Text(category == .general ? "What went wrong?" : "Tell us more (optional)")
                         .font(.subheadline.weight(.semibold))
                     ZStack(alignment: .topLeading) {
                         if message.isEmpty {
@@ -224,13 +226,13 @@ struct FeedbackFlowSheet: View {
 
                 VStack(alignment: .leading, spacing: 6) {
                     Toggle(isOn: $anonymous) {
-                        Text("Send without my app ID")
+                        Text("Send anonymously")
                             .font(.subheadline.weight(.semibold))
                     }
                     .tint(Color.jojoOrange)
                     Text(anonymous
-                         ? "We'll store the note without your app ID, so we won't be able to reply. App version and iOS version are still included to help reproduce bugs."
-                         : "Your note is private. It's linked to a random app ID, never your name, so we can reply in Messages with Jojo.")
+                         ? "Jojo can reply privately without seeing who sent this note."
+                         : "Jojo can reply in your regular in-app conversation. No name or email is needed.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -324,9 +326,7 @@ struct FeedbackFlowSheet: View {
                 Text("Thanks. We read every note.")
                     .font(.title3.weight(.bold))
                     .multilineTextAlignment(.center)
-                Text(anonymous
-                     ? "Your feedback went straight to the team."
-                     : "If we have a question, we'll reply in Messages with Jojo (Profile → Feedback).")
+                Text("If we have a question, we'll reply in Messages with Jojo (Profile → Feedback).")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)

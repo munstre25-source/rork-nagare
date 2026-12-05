@@ -62,9 +62,11 @@ final class PurchaseManager {
     private(set) var debugBypassActive = false
     /// Set when we observe trial auto-renew turn off so the UI can ask why.
     private(set) var pendingCancellationSurvey = false
+    private(set) var pendingCancellationSurveyExpiration: Date?
     private var streamTask: Task<Void, Never>?
     private var previousWillRenew: Bool?
     private var previousInTrial: Bool?
+    private var observedCancelledTrialPeriod: Date?
     private static let bypassKey = "nagare.debug.bypass"
     private static let localIdKey = "nagare.local.anon.id"
     /// Last known entitlement, used until RevenueCat delivers fresh CustomerInfo (avoids a paywall flash at launch).
@@ -223,8 +225,9 @@ final class PurchaseManager {
 
     // MARK: Customer info
 
-    func refreshCustomerInfo() async {
+    func refreshCustomerInfo(force: Bool = false) async {
         guard Purchases.isConfigured else { return }
+        if force { Purchases.shared.invalidateCustomerInfoCache() }
         do {
             apply(try await Purchases.shared.customerInfo())
         } catch {
@@ -239,6 +242,7 @@ final class PurchaseManager {
 
     func clearCancellationSurvey() {
         pendingCancellationSurvey = false
+        pendingCancellationSurveyExpiration = nil
     }
 
     #if DEBUG
@@ -262,22 +266,23 @@ final class PurchaseManager {
         let willRenew = entitlement?.willRenew == true
         let inTrial = entitlement?.periodType == .trial
 
-        // Trial started → user turned off renewal (still entitled until trial ends),
-        // or access dropped right after a trial cancel.
-        let canceledTrialRenewal =
-            previousWillRenew == true
-            && !willRenew
-            && (inTrial || previousInTrial == true)
-        let lostTrialAccess =
-            previousInTrial == true
-            && previousWillRenew == true
-            && !active
-        if canceledTrialRenewal || lostTrialAccess {
-            pendingCancellationSurvey = true
-            track("trial_cancellation_detected", props: [
-                "still_active": active ? "1" : "0",
-                "in_trial": inTrial ? "1" : "0",
-            ])
+        // RevenueCat can report the cancellation on the first launch after it happened.
+        // Keep the trial period even if access has already expired.
+        if let entitlement, inTrial, !willRenew,
+           entitlement.unsubscribeDetectedAt != nil || (previousInTrial == true && previousWillRenew == true) {
+            if let period = entitlement.expirationDate ?? entitlement.unsubscribeDetectedAt,
+               observedCancelledTrialPeriod != period {
+                observedCancelledTrialPeriod = period
+                pendingCancellationSurveyExpiration = period
+                pendingCancellationSurvey = true
+                track("trial_cancellation_detected", props: [
+                    "still_active": active ? "1" : "0",
+                    "in_trial": "1",
+                ])
+            }
+        } else if active && willRenew {
+            observedCancelledTrialPeriod = nil
+            clearCancellationSurvey()
         }
 
         previousWillRenew = active ? willRenew : false
