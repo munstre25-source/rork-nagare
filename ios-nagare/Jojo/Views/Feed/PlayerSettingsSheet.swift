@@ -133,6 +133,7 @@ nonisolated enum ImmersionKaraokeStyle: String, CaseIterable, Identifiable {
     case amber = "Amber Contrast"
 
     var id: Self { self }
+    var title: String { self == .classic ? "Classic" : "Contrast" }
 }
 
 nonisolated enum ImmersionTextPalette: String, CaseIterable, Identifiable {
@@ -141,9 +142,17 @@ nonisolated enum ImmersionTextPalette: String, CaseIterable, Identifiable {
     case softCoral = "Soft Coral"
     case deepPlum = "Deep Plum"
     case forestTeal = "Forest Teal"
-    case graphite = "Graphite"
+    case blue = "Blue"
 
     var id: Self { self }
+
+    init(storedValue: String, theme: AccentTheme) {
+        if storedValue == "Graphite" {
+            self = .blue
+        } else {
+            self = Self(rawValue: storedValue) ?? (theme == .sakura ? .sakuraPink : .warmAmber)
+        }
+    }
 
     var hex: String {
         switch self {
@@ -152,7 +161,7 @@ nonisolated enum ImmersionTextPalette: String, CaseIterable, Identifiable {
         case .softCoral: "#E77E6A"
         case .deepPlum: "#72458E"
         case .forestTeal: "#26796F"
-        case .graphite: "#343A43"
+        case .blue: "#53AEFF"
         }
     }
 
@@ -195,6 +204,7 @@ struct PlayerSettingsSheet: View {
     let clip: Clip
     var currentLine: Int = 0
     var showsSubtitleSize = false
+    var showsMaximizedCaptionControls = false
 
     @Environment(AppModel.self) private var app
     @Environment(PlaybackCoordinator.self) private var coordinator
@@ -204,7 +214,7 @@ struct PlayerSettingsSheet: View {
     @AppStorage(PlayerPrefs.followsKaraokeKey) private var followsKaraoke = true
     @AppStorage(PlayerPrefs.popupTextSizeKey) private var popupSize: Double = 1
     @AppStorage(PlayerPrefs.immersionKaraokeStyleKey) private var immersionStyle = ""
-    @AppStorage(PlayerPrefs.immersionTextPaletteKey) private var immersionTextPalette = ImmersionTextPalette.warmAmber.rawValue
+    @AppStorage(PlayerPrefs.immersionTextPaletteKey) private var immersionTextPalette = ""
 
     @State private var pendingLevel: JLPTStep?
     @State private var correctionLine: Int?
@@ -218,74 +228,10 @@ struct PlayerSettingsSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                if showsMaximizedCaptionControls { karaokeDesignSection }
                 levelSection
                 subtitlesSection
-                Section("Immersion karaoke") {
-                    Toggle("Follow playback", isOn: $followsKaraoke)
-                    Picker("Word style", selection: Binding(
-                        get: { ImmersionKaraokeStyle(rawValue: immersionStyle) ?? .classic },
-                        set: { immersionStyle = $0.rawValue }
-                    )) {
-                        ForEach(ImmersionKaraokeStyle.allCases) { style in
-                            Text(style.rawValue).tag(style)
-                        }
-                    }
-                }
-                if clip.isPortraitVideo,
-                   ImmersionKaraokeStyle(rawValue: immersionStyle) == .amber {
-                    Section("Portrait immersion glow color") {
-                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
-                            ForEach(ImmersionTextPalette.allCases) { palette in
-                                Button {
-                                    Haptics.selection()
-                                    immersionTextPalette = palette.rawValue
-                                } label: {
-                                    VStack(alignment: .leading, spacing: 8) {
-                                        Text(palette.rawValue)
-                                            .font(.caption.weight(.semibold))
-                                            .lineLimit(1)
-                                            .minimumScaleFactor(0.8)
-                                        HStack(spacing: 4) {
-                                            ForEach(["魚", "を", "ボトル"], id: \.self) { sample in
-                                                Text(sample)
-                                                    .font(.system(size: sample == "ボトル" ? 11 : 13, weight: .bold))
-                                                    .foregroundStyle(VocabularyInk.japanese(onLightPaper: false))
-                                                    .lineLimit(1)
-                                                    .minimumScaleFactor(0.65)
-                                                    .frame(maxWidth: .infinity, minHeight: 28)
-                                                    .background(Color(hex: "#302B23"), in: RoundedRectangle(cornerRadius: 6))
-                                                    .shadow(color: Color(hex: palette.hex).opacity(0.55), radius: 4)
-                                            }
-                                        }
-                                        HStack {
-                                            Text(palette.hex)
-                                                .font(.caption2.monospaced())
-                                                .foregroundStyle(.secondary)
-                                            Spacer(minLength: 0)
-                                            if immersionTextPalette == palette.rawValue {
-                                                Image(systemName: "checkmark.circle.fill")
-                                                    .font(.caption)
-                                                    .foregroundStyle(Color.designOrange)
-                                            }
-                                        }
-                                    }
-                                    .padding(10)
-                                    .background(Color.fieldFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                    .overlay {
-                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                            .strokeBorder(
-                                                immersionTextPalette == palette.rawValue ? Color.designOrange : Color.clear,
-                                                lineWidth: 1.5
-                                            )
-                                    }
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("\(palette.rawValue), \(palette.hex)")
-                                .accessibilityAddTraits(immersionTextPalette == palette.rawValue ? .isSelected : [])
-                            }
-                        }
-                    }
-                }
+                if !showsMaximizedCaptionControls { karaokeDesignSection }
                 sizeSection
                 playbackSection
                 reportSection
@@ -323,6 +269,87 @@ struct PlayerSettingsSheet: View {
     }
 
     // MARK: Sections
+
+    private var karaokeDesignSection: some View {
+        Section("Karaoke design") {
+            Toggle("Follow playback", isOn: $followsKaraoke)
+            if clip.isPortraitVideo, showsMaximizedCaptionControls {
+                Picker("Word style", selection: Binding(
+                    get: { ImmersionKaraokeStyle(rawValue: immersionStyle) ?? .classic },
+                    set: { immersionStyle = $0.rawValue }
+                )) {
+                    ForEach(ImmersionKaraokeStyle.allCases) { style in
+                        Text(style.title).tag(style)
+                    }
+                }
+                if ImmersionKaraokeStyle(rawValue: immersionStyle) == .amber {
+                    Text("Maximized portrait subtitles")
+                        .font(.subheadline.weight(.semibold))
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 125), spacing: 10)], spacing: 10) {
+                        ForEach(ImmersionTextPalette.allCases) { palette in
+                            paletteOption(palette)
+                        }
+                    }
+                }
+            }
+        }
+        .tint(Color.karaokeSettingsAccent)
+    }
+
+    private func paletteOption(_ palette: ImmersionTextPalette) -> some View {
+        let selected = ImmersionTextPalette(storedValue: immersionTextPalette, theme: app.profile.theme) == palette
+        let paletteColor = Color(hex: palette.hex)
+        return Button {
+            Haptics.selection()
+            immersionTextPalette = palette.rawValue
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(paletteColor)
+                        .frame(width: 10, height: 10)
+                        .accessibilityHidden(true)
+                    Text(palette.rawValue)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.primary)
+                    Spacer(minLength: 0)
+                    if selected {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(Color.karaokeSettingsAccent)
+                            .accessibilityHidden(true)
+                    }
+                }
+                HStack(spacing: 4) {
+                    ForEach(["魚", "を", "ボトル"], id: \.self) { word in
+                        Text(word)
+                            .font(JojoFont.jp(12, bold: true))
+                            .foregroundStyle(VocabularyInk.japanese(onLightPaper: false))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.65)
+                            .frame(maxWidth: .infinity, minHeight: 27)
+                            .background {
+                                KaraokeContrastPlate(accent: paletteColor, glow: app.profile.glow)
+                            }
+                    }
+                }
+                .accessibilityHidden(true)
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.fieldFill, in: RoundedRectangle(cornerRadius: 12))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12)
+                    .strokeBorder(selected ? Color.karaokeSettingsAccent : Color.cardStroke, lineWidth: selected ? 1.5 : 1)
+                    .allowsHitTesting(false)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(palette.rawValue)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
 
     private var levelSection: some View {
         Section {
@@ -531,6 +558,7 @@ struct PlayerSettingsButton: View {
     var size: CGFloat = 15
     var width: CGFloat = 30
     var onPicture: Bool = false
+    var showsMaximizedCaptionControls = false
     var onPresentationChange: (Bool) -> Void = { _ in }
 
     @Environment(PlaybackCoordinator.self) private var coordinator
@@ -555,7 +583,8 @@ struct PlayerSettingsButton: View {
             if shown { coordinator.pauseForPopup() } else { coordinator.resumeAfterPopupIfNeeded() }
         }
         .sheet(isPresented: $presented) {
-            PlayerSettingsSheet(clip: clip, currentLine: player?.currentLineIndex ?? 0)
+            PlayerSettingsSheet(clip: clip, currentLine: player?.currentLineIndex ?? 0,
+                                showsMaximizedCaptionControls: showsMaximizedCaptionControls)
         }
     }
 }

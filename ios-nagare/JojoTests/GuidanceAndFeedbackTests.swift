@@ -64,6 +64,16 @@ struct GuidanceAndFeedbackTests {
         #expect(!lateCaptions.startsWithDialogue)
     }
 
+    @Test func maximizedPortraitPaletteFollowsTheThemeAndReplacesLegacyGraphite() {
+        #expect(ImmersionTextPalette(storedValue: "", theme: .amber) == .warmAmber)
+        #expect(ImmersionTextPalette(storedValue: "", theme: .sakura) == .sakuraPink)
+        #expect(ImmersionTextPalette(storedValue: "Graphite", theme: .amber) == .blue)
+        #expect(ImmersionTextPalette(storedValue: "Graphite", theme: .sakura) == .blue)
+        #expect(ImmersionTextPalette(storedValue: "Forest Teal", theme: .amber) == .forestTeal)
+        #expect(!ImmersionTextPalette.allCases.contains { $0.rawValue == "Graphite" })
+        #expect(ImmersionKaraokeStyle(rawValue: "Amber Contrast")?.title == "Contrast")
+    }
+
     // MARK: Analytics sanitizer
 
     @Test func sanitizerDropsContentAndFreeText() {

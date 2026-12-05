@@ -89,6 +89,11 @@ extension Color {
         case .amber: Color(hex: "#FFB020")
         }
     }
+    /// Foreground accent for Karaoke settings controls and selection indicators.
+    static var karaokeSettingsAccent: Color { JojoPalette.color(
+        sakuraLight: "#9B245A", sakuraDark: "#FF91C2",
+        amberLight: "#924600", amberDark: "#FFB94D"
+    ) }
     /// Page behind a playing clip. White in light mode, pure black in dark mode.
     static let watchBackground = Color.adaptive(light: "#FFFFFF", dark: "#000000")
     /// Raised chrome under the transcript / feed cards. White in light, near-black in dark.

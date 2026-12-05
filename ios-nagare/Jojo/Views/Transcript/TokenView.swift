@@ -53,7 +53,7 @@ struct TokenView: View {
     @Environment(\.amberImmersionKaraoke) private var amberImmersionKaraoke
     @Environment(\.portraitKaraokeSize) private var portraitKaraokeSize
     @Environment(\.smallKaraokePointSize) private var smallKaraokePointSize
-    @AppStorage(PlayerPrefs.immersionTextPaletteKey) private var immersionTextPalette = ImmersionTextPalette.warmAmber.rawValue
+    @AppStorage(PlayerPrefs.immersionTextPaletteKey) private var immersionTextPalette = ""
     // JojoFont.jp applies Dynamic Type; its input must be the unscaled base size.
     // Regular weight (not Bold) keeps karaoke neat like immersion reference screens.
     private static let furiganaSize: CGFloat = 9
@@ -79,7 +79,7 @@ struct TokenView: View {
     }
     private var readingShadow: Color { onPicture ? .black.opacity(0.85) : .clear }
     private var overlayGlow: Color {
-        let palette = ImmersionTextPalette(rawValue: immersionTextPalette) ?? .warmAmber
+        let palette = ImmersionTextPalette(storedValue: immersionTextPalette, theme: app.profile.theme)
         return Color(hex: palette.hex)
     }
     var body: some View {
@@ -209,9 +209,7 @@ struct TokenView: View {
         let shape = RoundedRectangle(cornerRadius: usesStudyStyling ? 5 : 7)
         return ZStack {
             if usesVocabularyCapsule {
-                shape.fill(Color(hex: "#151515").opacity(0.9))
-                shape.fill(underlineColor.opacity(0.36))
-                    .animation(reduceMotion ? nil : VocabularyInk.encounterAnimation, value: encountered)
+                KaraokeContrastPlate(accent: overlayGlow, glow: app.profile.glow)
             }
             shape.inset(by: usesVocabularyCapsule ? 2 : 0)
                 .fill(isSelected ? VocabularyInk.selection(onLightPaper: onLightPaper)
@@ -219,8 +217,6 @@ struct TokenView: View {
                 .animation(reduceMotion ? nil : .easeInOut(duration: isSelected ? 0.12 : 0.15),
                            value: isSelected)
         }
-        .shadow(color: usesVocabularyCapsule ? overlayGlow.opacity(app.profile.glow.intensity * 0.22) : .clear,
-                radius: usesVocabularyCapsule ? app.profile.glow.radius * 0.4 : 0)
         .allowsHitTesting(false)
     }
 
@@ -269,6 +265,22 @@ struct TokenView: View {
         return parts.joined(separator: ", ")
     }
 
+}
+
+/// Shared by the settings swatches and the maximized portrait subtitle overlay.
+struct KaraokeContrastPlate: View {
+    let accent: Color
+    let glow: GlowLevel
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 5)
+        shape
+            .fill(Color(hex: "#111318").opacity(0.94))
+            .overlay { shape.fill(accent.opacity(0.22)) }
+            .overlay { shape.strokeBorder(accent.opacity(0.78), lineWidth: 1) }
+            .shadow(color: accent.opacity(glow.intensity * 0.36), radius: glow.radius * 0.55)
+            .allowsHitTesting(false)
+    }
 }
 
 private nonisolated struct KaraokeSurfaceHeight: PreferenceKey {

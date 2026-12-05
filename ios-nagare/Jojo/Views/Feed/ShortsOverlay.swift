@@ -85,11 +85,12 @@ struct ShortsRail: View {
                 if let onInfo {
                     railButton("info.circle", tint: .white, label: "Clip info", action: onInfo)
                 }
-                SubtitlesToggleButton(tint: .white, activeTint: Color(hex: "#FFB020"),
+                SubtitlesToggleButton(tint: .white, activeTint: Color.videoControlAccent,
                                       size: iconSize, width: controlSize, onPicture: true)
                     .frame(height: controlSize)
                 PlayerSettingsButton(clip: clip, player: player, tint: .white, size: iconSize,
-                                     width: controlSize, onPicture: true, onPresentationChange: onPresentationChange)
+                                     width: controlSize, onPicture: true, showsMaximizedCaptionControls: true,
+                                     onPresentationChange: onPresentationChange)
                     .frame(height: controlSize)
             } else {
                 optionsMenu
