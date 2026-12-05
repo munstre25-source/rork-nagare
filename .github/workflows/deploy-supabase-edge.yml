@@ -7,6 +7,7 @@ on:
       - 'ios-nagare/supabase/functions/**'
       - '!ios-nagare/supabase/functions/**/*.md'
       - 'ios-nagare/supabase/config.toml'
+      - '.github/workflows/deploy-supabase-edge.yml'
 
 permissions:
   contents: read
@@ -59,7 +60,9 @@ jobs:
             fi
           done <<< "$deployments"
           if [[ -z "$base" ]]; then
-            base=$(jq -er '.git_base' supabase/audit/production-2026-11-28/manifest.json)
+            # Audited production source baseline (2026-11-28).
+            # The downloaded audit is kept outside the GitHub checkout.
+            base=eae5e286d0a3b12d9355d886a950f8f2cc4f3c98
           fi
           functions=$(python3 supabase/tools/plan-edge-deploy.py "$base" "$GITHUB_SHA")
           printf 'functions=%s\n' "$functions" >> "$GITHUB_OUTPUT"
