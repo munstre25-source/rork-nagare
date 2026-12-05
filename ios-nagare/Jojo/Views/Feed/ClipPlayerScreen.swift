@@ -125,12 +125,15 @@ struct ClipQueueScreen: View {
         ))
         .onAppear {
             coordinator.onWatchTick = { [weak app, weak coordinator] seconds in
-                guard let app, let id = coordinator?.activeClipId else { return }
-                app.addWatch(seconds: seconds, clipId: id)
+                guard let app, let coordinator, let clip = coordinator.player?.clip else { return }
+                app.addWatch(seconds: seconds, clipId: clip.id)
+                if let signal = coordinator.takeForYouProgressSignal() {
+                    app.noteForYouWatch(signal, clip: clip)
+                }
             }
             coordinator.onFinished = { [weak app, weak coordinator] in
-                guard !loopPlayback, let id = coordinator?.activeClipId else { return }
-                app?.markClipFinished(id)
+                guard !loopPlayback, let coordinator, let id = coordinator.activeClipId else { return }
+                app?.markClipFinished(id, recordPreference: coordinator.hasMeaningfulWatch)
             }
             if currentId == nil { currentId = startId }
             if let currentId { show(currentId) }

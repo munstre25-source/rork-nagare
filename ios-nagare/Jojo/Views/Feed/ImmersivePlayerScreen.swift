@@ -55,10 +55,15 @@ struct ImmersivePlayerScreen: View {
             blocked: lookup.isPresented || theaterOptionsPresented || infoClip != nil
         ))
         .onAppear {
-            coordinator.onWatchTick = { [weak app] seconds in app?.addWatch(seconds: seconds, clipId: clip.id) }
-            coordinator.onFinished = { [weak app] in
-                guard !loopLine else { return }
-                app?.markClipFinished(clip.id)
+            coordinator.onWatchTick = { [weak app, weak coordinator] seconds in
+                app?.addWatch(seconds: seconds, clipId: clip.id)
+                if let signal = coordinator?.takeForYouProgressSignal() {
+                    app?.noteForYouWatch(signal, clip: clip)
+                }
+            }
+            coordinator.onFinished = { [weak app, weak coordinator] in
+                guard !loopLine, let coordinator else { return }
+                app?.markClipFinished(clip.id, recordPreference: coordinator.hasMeaningfulWatch)
             }
             coordinator.activate(clip, startLine: startLine, loopLine: loopLine)
             track("clip_view", props: ["clip": clip.id, "tab": "Explore"])

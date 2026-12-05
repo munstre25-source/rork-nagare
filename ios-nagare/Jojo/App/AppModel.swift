@@ -810,11 +810,18 @@ final class AppModel {
 
         let mirror = tasteMirror()
         let likedIds = Set(profile.likedClipIds)
-        let likedSignals = profile.likedClipIds.suffix(12).compactMap { id -> (Clip, Set<String>)? in
-            guard let likedClip = clip(id: id) else { return nil }
-            return (likedClip, contentWords(in: likedClip))
-        }
-        let prior = mirror.positives == 0 ? 1.0 : max(0.3, 1 - Double(mirror.positives) * 0.15)
+        let favoriteIds = Set(profile.favoriteClipIds)
+        let seenIds = Set(profile.finishedClipIds)
+        let followed = Set(profile.followedChannelNames)
+        let explicitIds = Array(profile.likedClipIds.suffix(12)) + Array(profile.favoriteClipIds.suffix(6))
+        let explicit = Set(explicitIds)
+        let recentWatchIds = mirror.recentPositiveClips.reversed().filter { !explicit.contains($0) }.prefix(10)
+        let anchors = (explicitIds.map { ($0, 1.0) } + recentWatchIds.map { ($0, 0.55) })
+            .compactMap { id, strength -> (clip: Clip, words: Set<String>, strength: Double)? in
+                guard let clip = clip(id: id) else { return nil }
+                return (clip, contentWords(in: clip), strength)
+            }
+        let prior = max(0.25, 1 - Double(mirror.positives + explicit.count) * 0.12)
         let targetLevel = mirroredLevel(fallback: level, mass: mirror.difficultyMass)
 
         func score(_ clip: Clip) -> Double {
@@ -829,28 +836,24 @@ final class AppModel {
             } else if !wanted.isEmpty {
                 s -= 18 * prior
             }
-            s += mirror.category[clip.category] ?? 0
-            s += mirror.channel[clip.channelName] ?? 0
-            s += mirror.clip[clip.id] ?? 0
-            if !likedSignals.isEmpty {
+            s += min(55, max(-18, mirror.category[clip.category] ?? 0))
+            s += min(30, max(-12, mirror.channel[clip.channelName] ?? 0))
+            // Affinity comes from this clip's neighbors. A video already liked or watched
+            // should leave room for new lessons even when it helped shape the recommendations.
+            if !anchors.isEmpty {
                 let words = contentWords(in: clip)
-                let similarity = likedSignals.enumerated().map { index, signal -> Double in
-                    let likedClip = signal.0
-                    let recency = 0.6 + 0.4 * Double(index + 1) / Double(likedSignals.count)
-                    let sharedWords = words.intersection(signal.1).count
-                    return recency * (
-                        (clip.category == likedClip.category ? 24.0 : 0) +
-                        (clip.channelName == likedClip.channelName ? 16.0 : 0) +
-                        Double(min(sharedWords, 4)) * 4.0 +
-                        (clip.difficultyKind == likedClip.difficultyKind ? 3.0 : 0)
-                    )
+                let similarity = anchors.lazy.map { anchor -> Double in
+                    let similarTopic = clip.category == anchor.clip.category ? 20.0 : 0
+                    let sameCreator = clip.channelName == anchor.clip.channelName ? 16.0 : 0
+                    let sharedWords = Double(min(words.intersection(anchor.words).count, 5)) * 3
+                    return anchor.strength * (similarTopic + sameCreator + sharedWords)
                 }.max() ?? 0
                 s += similarity
             }
-            if clip.category == mirror.lastPositiveCategory { s += 16 }
-            if profile.followedChannelNames.contains(clip.channelName) { s += 22 }
-            if profile.favoriteClipIds.contains(clip.id) { s += 28 }
-            if likedIds.contains(clip.id) { s -= 80 }
+            if clip.category == mirror.lastPositiveCategory { s += 8 }
+            if followed.contains(clip.channelName) { s += 22 }
+            if likedIds.contains(clip.id) || favoriteIds.contains(clip.id) { s -= 55 }
+            if let previous = mirror.clip[clip.id], previous < 0 { s -= 24 }
             s -= abs(Double(clip.difficultyKind.rank) - targetLevel) * 8
             // Prefer vertical Shorts regardless of duration; some Shorts run longer than a minute.
             if clip.isPortraitVideo { s += 32 }
@@ -862,18 +865,27 @@ final class AppModel {
             if !spoken.isEmpty {
                 s += 20 * Double(spoken.filter(\.hasWordTiming).count) / Double(spoken.count)
             }
-            if let seen = profile.finishedClipIds.firstIndex(of: clip.id) {
-                s -= 400 + Double(seen)
-            }
+            if seenIds.contains(clip.id) { s -= 400 }
             s += feedTieBreak(clip.id)
             return s
         }
         let ranked = pool.map { (clip: $0, value: score($0)) }
             .sorted { $0.value > $1.value }
             .map(\.clip)
-        let shorts = spreadSimilar(ranked.filter(\.isPortraitVideo))
-        let wideVideos = spreadSimilar(ranked.filter { !$0.isPortraitVideo })
-        return shorts + wideVideos
+        let discover: (Clip) -> Bool = { clip in
+            !seenIds.contains(clip.id) && !explicit.contains(clip.id)
+                && (mirror.clip[clip.id] ?? 0) == 0
+                && !wanted.contains(clip.categoryKind)
+                && (mirror.category[clip.category] ?? 0) >= 0
+                && (mirror.category[clip.category] ?? 0) < 8
+        }
+        func order(_ candidates: [Clip]) -> [Clip] {
+            let fresh = candidates.filter { !seenIds.contains($0.id) }
+            let previouslyWatched = candidates.filter { seenIds.contains($0.id) }
+            return spreadSimilar(fresh, discovery: prior < 1 ? discover : { _ in false })
+                + spreadSimilar(previouslyWatched)
+        }
+        return order(ranked.filter(\.isPortraitVideo)) + order(ranked.filter { !$0.isPortraitVideo })
     }
 
     /// Clip length is a gentle preference, never an eligibility rule: complete, teachable
@@ -922,17 +934,28 @@ final class AppModel {
         var difficultyMass: [Int: Double] = [:]
         var lastPositiveCategory: String?
         var positives = 0
+        var recentPositiveClips: [String] = []
     }
 
     private func tasteMirror() -> TasteMirror {
         var mirror = TasteMirror()
         let rows = profile.tasteTrace
         let count = rows.count
-        let kindWeight = ["watch": 6.0, "love": 9.0, "save": 3.5, "skip": -7.0]
+        let favorites = Set(profile.favoriteClipIds)
         for (index, row) in rows.enumerated() {
             let parts = row.split(separator: "\u{1f}", omittingEmptySubsequences: false).map(String.init)
-            guard parts.count == 4, let weight = kindWeight[parts[0]] else { continue }
-            let recency = count <= 1 ? 1.0 : 0.35 + 0.65 * (Double(index) / Double(count - 1))
+            guard parts.count == 4 else { continue }
+            let weight: Double
+            if let signal = ForYouWatchSignal(rawValue: parts[0]) {
+                weight = signal.weight
+            } else if parts[0] == "save" {
+                weight = 4
+            } else if parts[0] == "love", favorites.contains(parts[3]) {
+                weight = 10
+            } else {
+                continue
+            }
+            let recency = count <= 1 ? 1.0 : 0.2 + 0.8 * (Double(index) / Double(count - 1))
             let amount = weight * recency
             mirror.category[parts[1], default: 0] += amount
             mirror.channel[parts[2], default: 0] += amount * 0.85
@@ -940,6 +963,8 @@ final class AppModel {
             if amount > 0 {
                 mirror.positives += 1
                 mirror.lastPositiveCategory = parts[1]
+                mirror.recentPositiveClips.removeAll { $0 == parts[3] }
+                mirror.recentPositiveClips.append(parts[3])
                 if let watched = clip(id: parts[3]) {
                     mirror.difficultyMass[watched.difficultyKind.rank, default: 0] += amount
                 }
@@ -956,36 +981,40 @@ final class AppModel {
         return Double(fallback) * (1 - pull) + watched * pull
     }
 
-    /// Keeps a run of the same kind from becoming the whole feed. The neighborhood stays, then it breathes.
-    private func spreadSimilar(_ ranked: [Clip]) -> [Clip] {
+    /// Mix a different topic or creator into a long run of otherwise similar clips.
+    private func spreadSimilar(_ ranked: [Clip], discovery: (Clip) -> Bool = { _ in false }) -> [Clip] {
         var rest = ranked
         var out: [Clip] = []
         while !rest.isEmpty {
-            if out.count >= 2,
-               let previous = out.last?.category,
-               out[out.count - 2].category == previous,
-               let other = rest.firstIndex(where: { $0.category != previous }) {
-                out.append(rest.remove(at: other))
-            } else {
-                out.append(rest.removeFirst())
-            }
+            let index = ForYouPersonalization.nextIndex(
+                in: rest, after: out, category: \.category, creator: \.channelName, discovery: discovery
+            )
+            out.append(rest.remove(at: index))
         }
         return out
     }
 
-    /// A clip they stayed with, saved from, favorited, or swiped past.
-    func noteClipWatched(_ clip: Clip) { rememberTaste("watch", clip: clip) }
-    func noteClipSkipped(_ clip: Clip) { rememberTaste("skip", clip: clip) }
+    func noteForYouWatch(_ signal: ForYouWatchSignal, clip: Clip) {
+        if signal != .completed, profile.finishedClipIds.contains(clip.id) { return }
+        if signal == .skipped, isLiked(clip.id) || isFavorite(clip.id) { return }
+        rememberTaste(signal.rawValue, clip: clip)
+    }
 
     private func rememberTaste(_ kind: String, clip: Clip) {
-        if kind == "save" {
-            let prefix = "save\u{1f}"
-            let suffix = "\u{1f}\(clip.id)"
-            if profile.tasteTrace.contains(where: { $0.hasPrefix(prefix) && $0.hasSuffix(suffix) }) { return }
-        }
         var rows = profile.tasteTrace
-        rows.append([kind, clip.category, clip.channelName, clip.id].joined(separator: "\u{1f}"))
+        let separator: Character = "\u{1f}"
+        if ForYouWatchSignal(rawValue: kind) != nil {
+            rows.removeAll { row in
+                let parts = row.split(separator: separator, omittingEmptySubsequences: false)
+                return parts.count == 4 && parts[3] == clip.id
+                    && ForYouWatchSignal(rawValue: String(parts[0])) != nil
+            }
+        } else {
+            rows.removeAll { $0.hasPrefix("\(kind)\u{1f}") && $0.hasSuffix("\u{1f}\(clip.id)") }
+        }
+        rows.append([kind, clip.category, clip.channelName, clip.id].joined(separator: String(separator)))
         if rows.count > 40 { rows.removeFirst(rows.count - 40) }
+        guard rows != profile.tasteTrace else { return }
         profile.tasteTrace = rows
         tasteRevision += 1
         save()
@@ -2100,7 +2129,7 @@ final class AppModel {
     var totalWatchSeconds: Double { watchLog.values.reduce(0, +) }
 
     /// Puts a finished clip behind ones the learner has not seen. Finishing it again keeps it at the back.
-    func markClipFinished(_ id: String) {
+    func markClipFinished(_ id: String, recordPreference: Bool) {
         guard !id.isEmpty else { return }
         DailyPlanProgress.mark(.watch)
         var ids = profile.finishedClipIds
@@ -2115,10 +2144,9 @@ final class AppModel {
                 "duration_seconds": String(Int(clip.durationSec)),
                 "understood_percent": String(profile.lastClipComprehension),
             ])
-            rememberTaste("watch", clip: clip)
-        } else if changed {
-            save()
+            if recordPreference { noteForYouWatch(.completed, clip: clip) }
         }
+        if changed { save() }
     }
 
     func addWatch(seconds: Double, clipId: String? = nil) {

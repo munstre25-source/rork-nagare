@@ -206,7 +206,7 @@ struct FeedView: View {
             lookup.dismiss()
             // Auto-advance must not flash chrome mid-scroll — that resizes the page and shakes.
             let wasProgrammatic = programmaticClipChange
-            noteClipChange(from: oldId)
+            noteClipChange(from: oldId, to: newId)
             if !wasProgrammatic {
                 revealWatchChrome()
             }
@@ -634,6 +634,9 @@ struct FeedView: View {
             guard let app, let playback, let player = playback.player else { return }
             let clip = player.clip
             app.addWatch(seconds: seconds, clipId: clip.id)
+            if let signal = playback.takeForYouProgressSignal() {
+                app.noteForYouWatch(signal, clip: clip)
+            }
             if Int(player.currentTime) % 8 == 0 {
                 playback.persistResumePoint()
             }
@@ -752,7 +755,9 @@ struct FeedView: View {
     /// End of clip → remember it, then a micro-quiz, then advance.
     private func handleClipFinished() {
         guard !isCovered else { coordinator.pause(); return }
-        if let id = currentId { app.markClipFinished(id) }
+        if let id = currentId, coordinator.activeClipId == id {
+            app.markClipFinished(id, recordPreference: coordinator.hasMeaningfulWatch)
+        }
         mirrorUpcoming()
         // onFinished retains the view from setup; read storage rather than its
         // cached AppStorage value so Turn off and Profile changes take effect.
@@ -866,17 +871,28 @@ struct FeedView: View {
         }
     }
 
-    /// A swipe counts toward the experience prompt only when the learner did it and had
-    /// actually looked at the previous clip (auto-advance, deep links and reloads don't count).
-    private func noteClipChange(from oldId: String?) {
+    private func noteClipChange(from oldId: String?, to newId: String?) {
         let dwell = Date().timeIntervalSince(clipShownAt)
         clipShownAt = .now
         if programmaticClipChange {
             programmaticClipChange = false
             return
         }
-        guard oldId != nil, isActiveTab, dwell >= FeedbackPromptConfig.minDwellSeconds else { return }
-        track("feed_swiped", props: ["dwell": String(Int(dwell.rounded()))])
+        guard let oldId, isActiveTab else { return }
+        if dwell >= FeedbackPromptConfig.minDwellSeconds {
+            track("feed_swiped", props: ["dwell": String(Int(dwell.rounded()))])
+        }
+        guard scenePhase == .active, !isCovered, quizClip == nil,
+              let oldIndex = clips.firstIndex(where: { $0.id == oldId }),
+              let newIndex = clips.firstIndex(where: { $0.id == newId }), newIndex > oldIndex,
+              let player = coordinator.player, player.clip.id == oldId,
+              !(player is SimulatedClipPlayer) else { return }
+        let successfullyPlaying = player.isMediaPlaying && (player as? YouTubeClipPlayer)?.embedFailed != true
+        if ForYouWatchSignal.isQuickSkip(
+            watched: coordinator.watchedSeconds, duration: player.duration, playedSuccessfully: successfullyPlaying
+        ) {
+            app.noteForYouWatch(.skipped, clip: player.clip)
+        }
     }
 
     /// First visit after onboarding: start the guided tour once the clip has settled.

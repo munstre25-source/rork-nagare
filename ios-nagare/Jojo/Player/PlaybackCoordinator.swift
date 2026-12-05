@@ -17,6 +17,8 @@ final class PlaybackCoordinator {
     private(set) var hasManualRate: Bool = false
     @ObservationIgnored var onFinished: (() -> Void)?
     @ObservationIgnored var onWatchTick: ((Double) -> Void)?
+    @ObservationIgnored private(set) var watchedSeconds = 0.0
+    @ObservationIgnored private var lastForYouSignal: ForYouWatchSignal?
     @ObservationIgnored private var resumeAfterPopup = false
     @ObservationIgnored private var popupClipID: String?
     private(set) var popupPlaybackRequested: Bool?
@@ -34,6 +36,8 @@ final class PlaybackCoordinator {
 
     func activate(_ clip: Clip, autoplay: Bool = true, startLine: Int? = nil, loopLine: Bool = false, seekTime: Double? = nil) {
         if activeClipId != clip.id {
+            watchedSeconds = 0
+            lastForYouSignal = nil
             endHoldSlow()
             clearPopupPause()
         }
@@ -64,7 +68,7 @@ final class PlaybackCoordinator {
             if onFinished != nil {
                 preloaded.onFinished = { [weak self] in self?.onFinished?() }
             }
-            preloaded.onWatchTick = { [weak self] seconds in self?.onWatchTick?(seconds) }
+            preloaded.onWatchTick = { [weak self] seconds in self?.noteWatchTick(seconds) }
             preloaded.setRate(preferredRate)
             preloaded.setMuted(isMuted)
             if let seekTime {
@@ -87,7 +91,7 @@ final class PlaybackCoordinator {
         if onFinished != nil {
             newPlayer.onFinished = { [weak self] in self?.onFinished?() }
         }
-        newPlayer.onWatchTick = { [weak self] seconds in self?.onWatchTick?(seconds) }
+        newPlayer.onWatchTick = { [weak self] seconds in self?.noteWatchTick(seconds) }
         if let seekTime {
             newPlayer.seek(to: max(0, seekTime))
         } else if let startLine {
@@ -95,6 +99,22 @@ final class PlaybackCoordinator {
         }
         player = newPlayer
         if autoplay { newPlayer.play() }
+    }
+
+    func takeForYouProgressSignal() -> ForYouWatchSignal? {
+        guard let player, !(player is SimulatedClipPlayer),
+              let signal = ForYouWatchSignal.progress(watched: watchedSeconds, duration: player.duration),
+              signal != lastForYouSignal else { return nil }
+        lastForYouSignal = signal
+        return signal
+    }
+
+    var hasMeaningfulWatch: Bool { lastForYouSignal != nil }
+
+    private func noteWatchTick(_ seconds: Double) {
+        guard seconds.isFinite, seconds > 0 else { return }
+        watchedSeconds += seconds
+        onWatchTick?(seconds)
     }
 
     /// Warms the next clip's player in the background. Local items start preparing
