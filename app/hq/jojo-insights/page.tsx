@@ -96,7 +96,7 @@ export default async function JojoInsightsPage({
         </Link>
         <span className="rounded-full border border-white/10 px-3 py-1 text-xs text-white/45">robots: noindex</span>
       </div>
-      <div className="mx-auto max-w-7xl">
+      <div className="mx-auto max-w-[1600px]">
         {!insightsReady ? (
           <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-5 text-sm text-amber-50">
             <p className="font-semibold">Env missing</p>

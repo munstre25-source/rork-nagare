@@ -54,8 +54,17 @@ async function proxyInsights(req: Request) {
       if (!metricsRes.ok) {
         return NextResponse.json({ ...insights, metrics: null, metrics_error: `HTTP ${metricsRes.status}` });
       }
-      const dashboard = await metricsRes.json() as { metrics?: unknown };
-      return NextResponse.json({ ...insights, metrics: dashboard.metrics ?? null });
+      const dashboard = await metricsRes.json() as {
+        metrics?: unknown;
+        commercial?: unknown;
+        productUsage?: unknown;
+      };
+      return NextResponse.json({
+        ...insights,
+        metrics: dashboard.metrics ?? null,
+        commercial: dashboard.commercial ?? { configured: false, available: false },
+        productUsage: dashboard.productUsage ?? { available: false },
+      });
     } catch {
       return NextResponse.json({ ...insights, metrics: null, metrics_error: "Request failed" });
     }
