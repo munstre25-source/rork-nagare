@@ -2402,6 +2402,8 @@ final class AppModel {
 
     /// Re-schedule daily, review, and streak-at-risk notifications from current local state.
     func refreshAllReminders() {
+        // Clear trial reminders scheduled by older app versions; the paywall now carries the trial disclosure.
+        NotificationService.cancelTrialReminder()
         guard profile.remindersEnabled else { return }
         let teaser = reminderClipTeaser()
         NotificationService.scheduleDailyReminder(clipTitle: teaser?.title, channel: teaser?.channel,
@@ -2412,7 +2414,6 @@ final class AppModel {
         } else {
             NotificationService.scheduleStreakAtRisk(streak: currentStreak, clipTitle: teaser?.title, clipId: teaser?.clipId)
         }
-        refreshTrialReminder()
         refreshFirstReviewReminder()
     }
 
@@ -2431,24 +2432,6 @@ final class AppModel {
             return
         }
         NotificationService.scheduleFirstReviewReminder(dueAt: first.dueAt)
-    }
-
-    /// Trial-end nudge from the entitlement expiration, including when reminders are turned on after purchase.
-    func refreshTrialReminder() {
-        guard profile.remindersEnabled else {
-            NotificationService.cancelTrialReminder()
-            return
-        }
-        // Customer info may still be loading. Leave a reminder that was already scheduled.
-        guard let status = purchases.status else { return }
-        guard purchases.isSubscribed,
-              status.isInTrial,
-              let expiration = status.expirationDate,
-              expiration.timeIntervalSinceNow > 60 else {
-            NotificationService.cancelTrialReminder()
-            return
-        }
-        NotificationService.scheduleTrialReminder(endingAt: expiration)
     }
 
     var dueWordCount: Int {

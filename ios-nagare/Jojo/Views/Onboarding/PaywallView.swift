@@ -573,7 +573,7 @@ struct PaywallView: View {
             if purchases.isPurchasing || purchases.isRestoring {
                 ProgressView().tint(.white)
             } else {
-                Text("Start Learning Today")
+                Text(plan == .yearly && selectedPackageHasTrial ? "Try Free" : "Start Learning Today")
                     .contentTransition(.opacity)
             }
         }
@@ -682,7 +682,6 @@ struct PaywallView: View {
         case .success:
             Haptics.success()
             track("onboarding_payment_success", props: ["plan": purchasingPlan == .yearly ? "yearly" : "monthly"])
-            scheduleTrialReminderNow(trialDays: purchases.trialLengthDays(package))
             onSubscribed()
         case .cancelled:
             track("onboarding_payment_cancelled")
@@ -692,17 +691,6 @@ struct PaywallView: View {
         case .failed(let message):
             track("onboarding_payment_failed")
             withAnimation { errorMessage = message }
-        }
-    }
-
-    /// Uses the trial end date when RevenueCat has it. Otherwise counts forward from today.
-    /// Later reminder opt-in is handled by `AppModel.refreshTrialReminder()`.
-    private func scheduleTrialReminderNow(trialDays: Int?) {
-        guard app.profile.remindersEnabled else { return }
-        if let status = purchases.status, status.isInTrial, let expiration = status.expirationDate {
-            NotificationService.scheduleTrialReminder(endingAt: expiration)
-        } else if let trialDays {
-            NotificationService.scheduleTrialReminder(trialDays: trialDays)
         }
     }
 

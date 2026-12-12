@@ -90,6 +90,8 @@ struct OnboardingFlowView: View {
                 restored = .name
             case .notifications:
                 restored = .studyWindow
+            case .trialReminder:
+                restored = .paywall
             case .buildingPlan:
                 restored = .planReady
             default:
@@ -217,12 +219,10 @@ struct OnboardingFlowView: View {
             PlanReadyStepView { next() }
         case .look:
             LookStepView { next() }
-        case .trialReminder:
-            TrialReminderStepView { next() }
         // These cases are only retained so interrupted onboarding from older builds decodes.
         // `onAppear` redirects them before the view becomes visible.
         case .valueCaptions, .valueTap, .valueFlashcards, .demo, .flashcardTry,
-             .socialProof, .journey, .trialTimeline, .appReview, .notifications:
+             .socialProof, .journey, .trialTimeline, .appReview, .notifications, .trialReminder:
             Color.clear
         case .paywall:
             PaywallView {
@@ -238,7 +238,7 @@ struct OnboardingFlowView: View {
     /// Amber night for the funnel. The look they just saved paints the paywall and the welcome.
     private func applyPalette(for step: OnboardingStep) {
         switch step {
-        case .look, .trialReminder, .paywall, .welcome:
+        case .look, .paywall, .welcome:
             app.restorePalette()
         default:
             JojoPalette.activateOnboarding()

@@ -49,9 +49,9 @@ enum MetaAttribution {
         Settings.shared.appID = Secrets.metaAppID
         Settings.shared.clientToken = Secrets.metaClientToken
         Settings.shared.displayName = "Jojo"
-        // RevenueCat owns Subscribe / StartTrial / renewals — avoid double-counting.
-        Settings.shared.isAutoLogAppEventsEnabled = false
-        // Stay off until the system tracking prompt is allowed. The Info.plist flag is also false.
+        // Keep automatic Meta app-event logging aligned with the Info.plist default.
+        Settings.shared.isAutoLogAppEventsEnabled = true
+        // Advertiser ID collection stays off until the system tracking prompt is allowed.
         Settings.shared.isAdvertiserIDCollectionEnabled = false
         return true
     }

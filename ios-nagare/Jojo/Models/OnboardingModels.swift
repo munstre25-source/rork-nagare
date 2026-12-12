@@ -337,7 +337,7 @@ nonisolated enum OnboardingStep: Int, CaseIterable, Sendable {
     case buildingPlan = 25
     /// Summary of every answer.
     case planReady = 26
-    /// Bell: we remind you before the trial ends.
+    /// Legacy step retained so an interrupted onboarding session from older builds can be migrated.
     case trialReminder = 27
 
     /// Presentation order. Legacy experience/demo steps stay on the enum so saved state still decodes,
@@ -349,7 +349,7 @@ nonisolated enum OnboardingStep: Int, CaseIterable, Sendable {
         .taste, .acquisition,
         .fluencyGoal, .dailyGoal, .studyWindow, .streakCommit,
         .buildingPlan, .planReady,
-        .look, .trialReminder,
+        .look,
         .paywall, .welcome
     ]
 
@@ -386,7 +386,7 @@ nonisolated enum OnboardingStep: Int, CaseIterable, Sendable {
         case .streakCommit: "streak_commit"
         case .buildingPlan: "building_plan"
         case .planReady: "plan_ready"
-        case .trialReminder: "trial_reminder"
+        case .trialReminder: "paywall"
         }
     }
 

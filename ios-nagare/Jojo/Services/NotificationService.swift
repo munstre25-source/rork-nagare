@@ -1,7 +1,7 @@
 import Foundation
 import UserNotifications
 
-/// Local notifications: daily streak nudge, review due cards, streak-at-risk, and trial reminder.
+/// Local notifications: daily streak nudge, review due cards, and streak-at-risk.
 enum NotificationService {
     private static let dailyId = "nagare.daily"
     private static let reminderHourKey = "jojo.reminderHour"
@@ -161,28 +161,7 @@ enum NotificationService {
         UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [atRiskId])
     }
 
-    /// Reminder one day before a free trial ends (default: 7-day yearly trial → fire after 6 days).
-    static func scheduleTrialReminder(trialDays: Int = 7) {
-        guard trialDays > 1 else { return }
-        let expiration = Date().addingTimeInterval(TimeInterval(trialDays) * 86_400)
-        scheduleTrialReminder(endingAt: expiration)
-    }
-
-    /// One day before the entitlement's trial end. No-op if that moment has already passed.
-    static func scheduleTrialReminder(endingAt expiration: Date) {
-        let center = UNUserNotificationCenter.current()
-        center.removePendingNotificationRequests(withIdentifiers: [trialId])
-        let fire = expiration.addingTimeInterval(-86_400)
-        let interval = fire.timeIntervalSinceNow
-        guard interval > 60 else { return }
-        let content = UNMutableNotificationContent()
-        content.title = "Your free trial ends tomorrow"
-        content.body = "Jojo Pro renews after your trial unless you cancel at least 24 hours before it ends (Settings → Apple ID → Subscriptions)."
-        content.sound = .default
-        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: interval, repeats: false)
-        add(UNNotificationRequest(identifier: trialId, content: content, trigger: trigger))
-    }
-
+    /// Removes a trial reminder scheduled by an older app version.
     static func cancelTrialReminder() {
         UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [trialId])
     }

@@ -28,7 +28,7 @@
 	<key>FacebookDisplayName</key>
 	<string>Jojo</string>
 	<key>FacebookAutoLogAppEventsEnabled</key>
-	<false/>
+	<true/>
 	<key>FacebookAdvertiserIDCollectionEnabled</key>
 	<false/>
 	<key>LSApplicationQueriesSchemes</key>

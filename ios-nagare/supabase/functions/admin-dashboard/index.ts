@@ -23,7 +23,7 @@ const onboardingSteps = [
   ["challenges", "Learning challenges"], ["comparison", "Learning approach"], ["taste", "Clip preferences"],
   ["acquisition", "Discovery source"], ["fluency_goal", "Fluency goal"], ["dailygoal", "Daily goal"],
   ["study_window", "Study time"], ["streak_commit", "Streak goal"], ["building_plan", "Plan generation"],
-  ["plan_ready", "Plan ready"], ["look", "Appearance"], ["trial_reminder", "Trial reminder"],
+  ["plan_ready", "Plan ready"], ["look", "Appearance"],
   ["paywall", "Paywall"], ["welcome", "Feed opened"],
 ] as const;
 
