@@ -11,6 +11,12 @@ verify_jwt = true
 [functions.admin-pipeline]
 verify_jwt = true
 
+[functions.admin-education]
+verify_jwt = true
+
+[functions.education-worker]
+verify_jwt = true
+
 [functions.analytics-ingest]
 verify_jwt = true
 

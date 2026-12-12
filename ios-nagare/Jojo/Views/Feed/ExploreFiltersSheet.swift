@@ -92,7 +92,7 @@ nonisolated struct ExploreFilters: Equatable, Sendable {
         _ clip: Clip,
         finishedClipIds: FinishedIDs
     ) -> Bool where FinishedIDs.Element == String {
-        guard difficulty == nil || clip.difficultyKind == difficulty,
+        guard difficulty == nil || clip.curatedDifficulty == difficulty,
               jlpt == nil || clip.dominantJLPT == jlpt?.rawValue,
               topic == nil || clip.categoryKind == topic,
               source == nil || clip.categoryKind.sourceType == source else { return false }
@@ -130,7 +130,7 @@ struct ExploreFiltersSheet: View {
                             chips(Difficulty.allCases, selected: draft.difficulty, title: \.rawValue) { draft.difficulty = $0 }
                         }
                     }
-                    section("JLPT vocabulary", symbol: "character.book.closed", caption: "Filter by the most common JLPT tag in each transcript") {
+                    section("JLPT vocabulary", symbol: "character.book.closed", caption: "Filter by the transcript vocabulary estimate. Clips need enough matched words to be rated.") {
                         chips(JLPTStep.allCases, selected: draft.jlpt, title: \.rawValue) { draft.jlpt = $0 }
                     }
                     section("Language patterns", symbol: "character.book.closed.fill", caption: "Hear a grammar shape in a real sentence") {

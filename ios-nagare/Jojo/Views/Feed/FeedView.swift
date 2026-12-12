@@ -8,6 +8,7 @@ struct FeedView: View {
     @State private var coordinator = PlaybackCoordinator()
     @State private var lookup = WordLookupController()
     @State private var clips: [Clip] = []
+    @State private var didLoadFeed = false
     @State private var currentId: String?
     @State private var infoClip: Clip?
     @State private var fullscreenClip: Clip?
@@ -22,10 +23,10 @@ struct FeedView: View {
     @State private var videoExpanded: Bool = false
     @State private var theaterOptionsPresented = false
     @State private var goalCompletionVisible = false
-    @State private var progressRowCollapsed = false
+    @Binding var progressRowCollapsed: Bool
     @State private var resumeHeaderHeight: CGFloat = 0
-    private let navigationRowHeight: CGFloat = 38
-    private let progressRowHeight: CGFloat = 26
+    private let navigationRowHeight = CenteredModeSwitch.feedRowHeight
+    static let progressRowHeight: CGFloat = 26
     @State private var celebration: FeedCelebration?
     @AppStorage(PlayerPrefs.focusModeKey) private var focusMode = false
     @AppStorage("jojo.seenAchievements") private var seenAchievements = ""
@@ -48,6 +49,7 @@ struct FeedView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let isActiveTab: Bool
+    let isFeedTabSelected: Bool
     var onOpenExplore: () -> Void = {}
     var homeRequest: Int = 0
     var floatingDockHeight: CGFloat = 0
@@ -65,6 +67,14 @@ struct FeedView: View {
             // page, so collapsing the progress row gives that space directly to the stage.
             feedPager(bottomSafeArea: bottomSafeArea)
                 .ignoresSafeArea(.container, edges: .bottom)
+            if clips.isEmpty, didLoadFeed, isActiveTab, !videoExpanded {
+                noMatchedClipsState
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.horizontal, 30)
+                    .padding(.top, navigationRowHeight + Self.progressRowHeight)
+                    .padding(.bottom, floatingDockHeight + bottomSafeArea)
+                    .zIndex(0.5)
+            }
             headerStack
                 .frame(height: videoExpanded ? 0 : nil, alignment: .top)
                 .clipped()
@@ -165,7 +175,6 @@ struct FeedView: View {
         .onChange(of: isActiveTab) { _, active in
             syncDock()
             if active {
-                if !videoExpanded { setProgressRowCollapsed(false) }
                 Task { await app.refreshRemoteClips() }
                 resumeIfPossible()
                 scheduleWatchChromeHide()
@@ -177,6 +186,9 @@ struct FeedView: View {
                 showWatchChrome()
                 ImmersionIsland.end()
             }
+        }
+        .onChange(of: isFeedTabSelected) { _, selected in
+            if selected && !videoExpanded { setProgressRowCollapsed(false) }
         }
         .onChange(of: homeRequest) { _, _ in
             autoAdvanceTask?.cancel()
@@ -296,8 +308,8 @@ struct FeedView: View {
         VStack(spacing: 0) {
             if !focusMode {
                 ProgressStrip(dueWords: dueReviewKeys.count, onReview: openDueReview)
-                    .frame(height: progressRowHeight)
-                    .frame(height: progressRowCollapsed ? 0 : progressRowHeight)
+                    .frame(height: Self.progressRowHeight)
+                    .frame(height: progressHeaderHeight)
                     .clipped()
                     .opacity(progressRowCollapsed ? 0 : 1)
                     .allowsHitTesting(!progressRowCollapsed)
@@ -329,7 +341,7 @@ struct FeedView: View {
     }
 
     private var progressHeaderHeight: CGFloat {
-        focusMode || progressRowCollapsed ? 0 : progressRowHeight
+        focusMode || progressRowCollapsed ? 0 : Self.progressRowHeight
     }
 
     @ViewBuilder
@@ -601,6 +613,37 @@ struct FeedView: View {
         .clipped()
     }
 
+    private var noMatchedClipsState: some View {
+        let level = UserDefaults.standard.string(forKey: PlayerPrefs.jlptLevelKey) ?? "N5"
+        return VStack(spacing: 14) {
+            Image(systemName: "text.magnifyingglass")
+                .font(.system(size: 30, weight: .medium))
+                .foregroundStyle(Color.sakuraPink)
+            Text("No confidently matched \(level) clips yet")
+                .font(.title3.weight(.bold))
+                .multilineTextAlignment(.center)
+                .foregroundStyle(.white)
+            Text("We match transcript words against a Japanese vocabulary reference. Short or incomplete transcripts stay unrated instead of being guessed as beginner content.")
+                .font(.subheadline)
+                .multilineTextAlignment(.center)
+                .foregroundStyle(.white.opacity(0.72))
+            Button("Browse Explore") { onOpenExplore() }
+                .buttonStyle(PrimaryButtonStyle())
+                .padding(.top, 4)
+            Button("Include other levels") {
+                app.setGateContentByLevel(false)
+                reloadClips()
+            }
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.white.opacity(0.82))
+            .padding(.top, 2)
+        }
+        .frame(maxWidth: 390)
+        .padding(22)
+        .background(Color.immersionSurface.opacity(0.94), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(Color.white.opacity(0.12)))
+    }
+
     private func refreshForYouFeed(advanceFrom clipId: String? = nil) {
         guard !isRefreshingFeedTail else { return }
         isRefreshingFeedTail = true
@@ -696,6 +739,7 @@ struct FeedView: View {
         // Refresh objects and remove retired clips as well as adding new ones. Keeping
         // stale objects here used to retain old categories and unpublished lessons.
         let ranked = app.forYouClips
+        didLoadFeed = true
         let refreshed = Dictionary(uniqueKeysWithValues: ranked.map { ($0.id, $0) })
         clips = clips.compactMap { refreshed[$0.id] }
         if let currentId, refreshed[currentId] == nil {
@@ -726,6 +770,7 @@ struct FeedView: View {
         // Debug entitlement bypass uses the real personal feed too. Marketing demos
         // have their own explicit showcase rather than overriding onboarding choices.
         clips = ranked
+        didLoadFeed = true
         let target = clips.first(where: { $0.id == currentId })?.id ?? clips.first?.id
         if target != currentId {
             programmaticClipChange = true

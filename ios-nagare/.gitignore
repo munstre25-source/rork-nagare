@@ -40,3 +40,5 @@ Config/Secrets.plist
 **/Secrets.plist
 !Config/Secrets.example.plist
 !**/Secrets.example.plist
+Tools/education-local-worker.env
+Tools/education-local-worker.log

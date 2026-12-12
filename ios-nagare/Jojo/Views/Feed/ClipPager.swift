@@ -92,9 +92,10 @@ struct ClipPager<Page: View>: View {
                     let dx = abs(value.translation.width)
                     let dy = abs(value.translation.height)
                     guard max(dx, dy) >= 10 else { return }
-                    let beganInTranscript = ids[safe: currentIndex].flatMap { drag.transcriptFrames[$0] }?
-                        .contains(value.startLocation) ?? false
-                    drag.axis = dy > dx && !beganInTranscript ? .vertical : .horizontal
+                    // Let vertical paging begin anywhere on a clip, including the transcript.
+                    // Treating transcript-originated drags as horizontal made the lower half of
+                    // the feed feel stuck because those gestures could never change pages.
+                    drag.axis = dy > dx ? .vertical : .horizontal
                     if drag.axis == .vertical { drag.settleRevision += 1 }
                 }
                 guard drag.axis == .vertical else { return }

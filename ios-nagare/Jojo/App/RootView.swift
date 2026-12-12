@@ -122,8 +122,7 @@ struct MainTabView: View {
                     showingExplore: $showingExplore,
                     feedActive: tab == .feed,
                     homeRequest: feedHomeRequest,
-                    floatingDockHeight: isImmersionFeed ? floatingDockHeight : 0,
-                    onOpenFeed: openDefaultFeed
+                    floatingDockHeight: isImmersionFeed ? floatingDockHeight : 0
                 )
                 .toolbar(.hidden, for: .tabBar)
                 .background(SystemTabBarHider())
@@ -335,12 +334,15 @@ private struct FeedTab: View {
     var feedActive: Bool
     var homeRequest: Int
     var floatingDockHeight: CGFloat
-    var onOpenFeed: () -> Void
+    @State private var progressRowCollapsed = false
+    @AppStorage(PlayerPrefs.focusModeKey) private var focusMode = false
 
     var body: some View {
-        ZStack {
+        ZStack(alignment: .top) {
             FeedView(
+                progressRowCollapsed: $progressRowCollapsed,
                 isActiveTab: feedActive && !showingExplore,
+                isFeedTabSelected: feedActive,
                 onOpenExplore: { showingExplore = true },
                 homeRequest: homeRequest,
                 floatingDockHeight: floatingDockHeight
@@ -350,7 +352,10 @@ private struct FeedTab: View {
             .accessibilityHidden(showingExplore)
 
             if showingExplore {
-                ExploreHomeView(onOpenFeed: onOpenFeed)
+                ExploreHomeView(
+                    onOpenFeed: { showingExplore = false },
+                    progressHeaderHeight: focusMode || progressRowCollapsed ? 0 : FeedView.progressRowHeight
+                )
             }
         }
     }

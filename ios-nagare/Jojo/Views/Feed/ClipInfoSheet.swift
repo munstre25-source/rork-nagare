@@ -196,20 +196,25 @@ struct ClipInfoSheet: View {
 
     private var difficultyTitle: String {
         if let jlpt = clip.dominantJLPT {
-            return "\(jlpt) · \(clip.difficulty)"
+            return "\(jlpt) vocabulary estimate"
         }
-        return clip.difficulty
+        if let difficulty = clip.curatedDifficulty { return "\(difficulty.rawValue) · editorial level" }
+        return "Not rated"
     }
 
     private var difficultyDescription: String {
-        switch clip.difficultyKind {
-        case .beginner:
-            "Everyday expressions and short, straightforward sentences."
-        case .intermediate:
-            "Natural speech with a broader vocabulary and more connected ideas."
-        case .advanced:
-            "Fast or nuanced speech with less common vocabulary and grammar."
+        if let estimate = clip.jlptVocabularyEstimate {
+            let coverage = Int((estimate.coverage * 100).rounded())
+            return "Matched \(estimate.matchedWordCount) of \(estimate.candidateWordCount) unique transcript words (\(coverage)% coverage) to a community JLPT study reference. This estimates vocabulary only; it does not measure speaking speed, grammar, or overall comprehension."
         }
+        if let difficulty = clip.curatedDifficulty {
+            switch difficulty {
+            case .beginner: return "Editorially classified as beginner: everyday expressions and short, straightforward sentences."
+            case .intermediate: return "Editorially classified as intermediate: natural speech with broader vocabulary and connected ideas."
+            case .advanced: return "Editorially classified as advanced: fast or nuanced speech with less common vocabulary and grammar."
+            }
+        }
+        return "There is not enough reliable vocabulary coverage to estimate this clip's level. It is left unrated instead of being treated as beginner."
     }
 
     private var styleTags: [String] {

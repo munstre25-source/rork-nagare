@@ -249,17 +249,16 @@ nonisolated struct Clip: Codable, Hashable, Identifiable, Sendable {
 
     var categoryKind: ClipCategory { ClipCategory(rawValue: category) ?? .drama }
     var difficultyKind: Difficulty { Difficulty(rawValue: difficulty) ?? .beginner }
+    var curatedDifficulty: Difficulty? { Difficulty(rawValue: difficulty) }
 
-    /// Most common JLPT tag across tappable tokens — for feed chrome chips.
+    /// Conservative transcript vocabulary estimate from the bundled community reference list.
+    var jlptVocabularyEstimate: JLPTVocabulary.Estimate? {
+        JLPTVocabulary.estimate(for: lines.flatMap(\.tokens))
+    }
+
+    /// Vocabulary band for feed chrome. Not an overall clip-comprehension rating.
     var dominantJLPT: String? {
-        var counts: [String: Int] = [:]
-        for token in lines.flatMap(\.tokens) where token.tappable {
-            guard let level = token.jlpt?.uppercased(), ["N1", "N2", "N3", "N4", "N5"].contains(level) else { continue }
-            counts[level, default: 0] += 1
-        }
-        return counts.max(by: { a, b in
-            a.value == b.value ? a.key > b.key : a.value < b.value
-        })?.key
+        jlptVocabularyEstimate?.level
     }
 
     /// True when `videoId` looks like a real 11-character YouTube ID.

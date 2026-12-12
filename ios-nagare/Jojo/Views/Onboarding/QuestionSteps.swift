@@ -318,9 +318,8 @@ struct LevelStepView: View {
             Haptics.medium()
             selected = level
             UserDefaults.standard.set(level.rawValue, forKey: OnboardingPrefs.selfLevelKey)
-            UserDefaults.standard.set(level.jlpt.rawValue, forKey: PlayerPrefs.jlptLevelKey)
-            app.updateOnboardingPreferences(level: level.readingLevel)
-            track("onboarding_level_selected", props: ["level": level.readingLevel.rawValue, "step": String(level.rawValue)])
+            app.updateOnboardingPreferences(level: level.readingLevel, jlpt: level.jlpt)
+            track("onboarding_level_selected", props: ["level": level.jlpt.rawValue, "step": String(level.rawValue)])
             continuationTask?.cancel()
             continuationTask = Task {
                 do { try await Task.sleep(for: .milliseconds(380)) } catch { return }

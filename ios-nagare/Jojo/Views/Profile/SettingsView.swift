@@ -207,8 +207,7 @@ struct LearningSettingsCard: View {
             Button("Cancel", role: .cancel) { pendingLevel = nil }
             Button("Switch") {
                 if let step = pendingLevel {
-                    storedLevel = step.rawValue
-                    if app.profile.readingLevel != step.readingLevel { app.setReadingLevel(step.readingLevel) }
+                    app.setJLPTLevel(step)
                     Haptics.success()
                 }
                 pendingLevel = nil

@@ -48,6 +48,39 @@ nonisolated enum Motivation: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// JLPT reference level selected by a learner. These levels remain distinct throughout
+/// Settings, onboarding, Explore and feed ranking.
+nonisolated enum JLPTStep: String, CaseIterable, Identifiable, Sendable {
+    case n5 = "N5", n4 = "N4", n3 = "N3", n2 = "N2", n1 = "N1"
+    var id: String { rawValue }
+
+    var readingLevel: ReadingLevel {
+        switch self {
+        case .n5, .n4: .beginner
+        case .n3, .n2: .intermediate
+        case .n1: .advanced
+        }
+    }
+
+    var blurb: String {
+        switch self {
+        case .n5: "Foundational words and short, familiar exchanges."
+        case .n4: "Everyday phrases and basic grammar in familiar situations."
+        case .n3: "Everyday conversation and connected explanations."
+        case .n2: "Broader topics, denser language and faster natural speech."
+        case .n1: "Nuanced language across a wide range of real situations."
+        }
+    }
+
+    static func fallback(for level: ReadingLevel) -> JLPTStep {
+        switch level {
+        case .beginner: .n5
+        case .intermediate: .n3
+        case .advanced: .n1
+        }
+    }
+}
+
 /// What makes Japanese hard for this learner. Device-only; shapes coach copy and the plan.
 nonisolated enum LearningChallenge: String, CaseIterable, Identifiable, Sendable {
     case listening, start, motivation, grammar, kanji, vocab
@@ -91,27 +124,28 @@ nonisolated enum SelfLevel: Int, CaseIterable, Identifiable, Sendable {
     var id: Int { rawValue }
     var title: String {
         switch self {
-        case .new: "Brand new"
-        case .kana: "I know some words"
-        case .basics: "Simple conversations"
-        case .everyday: "Everyday Japanese"
-        case .fluent: "Almost fluent"
+        case .new: "Beginner"
+        case .kana: "Elementary"
+        case .basics: "Lower intermediate"
+        case .everyday: "Upper intermediate"
+        case .fluent: "Advanced"
         }
     }
     var subtitle: String {
         switch self {
-        case .new: "こんにちは is about it"
-        case .kana: "Kana, greetings, a few phrases"
-        case .basics: "I can introduce myself and order food"
-        case .everyday: "I follow slow shows with subtitles"
-        case .fluent: "I want natural, fast speech"
+        case .new: "I know a few greetings and familiar words."
+        case .kana: "I can follow basic everyday phrases."
+        case .basics: "I understand common conversations on familiar topics."
+        case .everyday: "I can follow longer conversations and explanations."
+        case .fluent: "I can understand nuanced Japanese in varied situations."
         }
     }
     var jlpt: JLPTStep {
         switch self {
-        case .new, .kana: .n5
-        case .basics: .n4
-        case .everyday: .n3
+        case .new: .n5
+        case .kana: .n4
+        case .basics: .n3
+        case .everyday: .n2
         case .fluent: .n1
         }
     }

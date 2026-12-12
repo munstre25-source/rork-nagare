@@ -173,6 +173,46 @@ nonisolated struct SupabaseAPI: Sendable {
             }
         }
     }
+
+    /// Approved virtual lessons from the shared education catalogue.
+    func fetchPublishedEducationActivities(maxResults: Int = 24) async throws -> [PublishedEducationActivity] {
+        guard let baseURL else { throw SupabaseError.notConfigured }
+        guard var components = URLComponents(url: baseURL.appending(path: "rest/v1/published_education_activities"), resolvingAgainstBaseURL: false) else {
+            throw SupabaseError.invalidResponse
+        }
+        components.queryItems = [
+            URLQueryItem(name: "select", value: "id,kind,segment_id,clip_id,source_video_id,source_start_ms,source_end_ms,clip_start_ms,clip_end_ms,line_indexes,japanese_text,english_translation,jlpt_level,learning_objective,practice_types,speech_register,target_vocabulary,target_grammar"),
+            URLQueryItem(name: "order", value: "published_at.desc"),
+            URLQueryItem(name: "limit", value: String(min(max(maxResults, 1), 100))),
+        ]
+        guard let url = components.url else { throw SupabaseError.invalidResponse }
+        var request = URLRequest(url: url)
+        authorized(&request)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        let (data, response) = try await Self.librarySession.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw SupabaseError.invalidResponse }
+        guard (200..<300).contains(http.statusCode) else { throw SupabaseError.http(http.statusCode) }
+        return try JSONDecoder().decode([PublishedEducationActivity].self, from: data)
+    }
+}
+
+nonisolated struct PublishedEducationActivity: Decodable, Sendable, Identifiable {
+    let id: UUID
+    let kind: String
+    let segment_id: UUID
+    let clip_id: String
+    let source_video_id: String
+    let source_start_ms: Int64
+    let source_end_ms: Int64
+    let clip_start_ms: Int64
+    let clip_end_ms: Int64
+    let line_indexes: [Int]
+    let japanese_text: String
+    let english_translation: String?
+    let jlpt_level: String?
+    let learning_objective: String?
+    let practice_types: [String]
+    let speech_register: String?
 }
 
 /// A row of the Supabase `clips` table.
@@ -216,7 +256,7 @@ nonisolated struct ClipRow: Decodable, Sendable {
             channelName: channelName ?? "Jojo",
             channelAvatarColor: channelAvatarColor ?? "#8E5C9C",
             category: category ?? ClipCategory.drama.rawValue,
-            difficulty: difficulty ?? Difficulty.beginner.rawValue,
+            difficulty: Difficulty(rawValue: difficulty ?? "")?.rawValue ?? "Unrated",
             sourceStartSec: sourceStartSec ?? 0,
             durationSec: durationSec ?? (lines.last?.end ?? 20) + 1.5,
             lines: lines,

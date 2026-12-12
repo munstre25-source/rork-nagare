@@ -167,38 +167,6 @@ nonisolated enum ImmersionTextPalette: String, CaseIterable, Identifiable {
 
 }
 
-/// JLPT picker steps. The feed itself filters by the three reading bands.
-nonisolated enum JLPTStep: String, CaseIterable, Identifiable, Sendable {
-    case n5 = "N5", n4 = "N4", n3 = "N3", n2 = "N2", n1 = "N1"
-    var id: String { rawValue }
-
-    var readingLevel: ReadingLevel {
-        switch self {
-        case .n5, .n4: .beginner
-        case .n3, .n2: .intermediate
-        case .n1: .advanced
-        }
-    }
-
-    var blurb: String {
-        switch self {
-        case .n5: "Greetings, simple sentences, slow speech."
-        case .n4: "Everyday talk with basic grammar."
-        case .n3: "Natural conversation at a calm pace."
-        case .n2: "Dramas, interviews and fast speech."
-        case .n1: "Anything — news, debate, slang."
-        }
-    }
-
-    static func fallback(for level: ReadingLevel) -> JLPTStep {
-        switch level {
-        case .beginner: .n5
-        case .intermediate: .n3
-        case .advanced: .n1
-        }
-    }
-}
-
 /// The gear on the player: level, subtitle layers, text sizes, playback, and reporting a clip.
 struct PlayerSettingsSheet: View {
     let clip: Clip
@@ -520,10 +488,7 @@ struct PlayerSettingsSheet: View {
     // MARK: Actions
 
     private func apply(_ step: JLPTStep) {
-        storedLevel = step.rawValue
-        if app.profile.readingLevel != step.readingLevel {
-            app.setReadingLevel(step.readingLevel)
-        }
+        app.setJLPTLevel(step)
         Haptics.success()
         track("player_level_changed", props: ["level": step.rawValue])
     }

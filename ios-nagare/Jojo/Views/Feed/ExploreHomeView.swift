@@ -3,6 +3,7 @@ import SwiftUI
 /// Explore tab: six learning lanes, matching the product design.
 struct ExploreHomeView: View {
     var onOpenFeed: () -> Void = {}
+    var progressHeaderHeight: CGFloat = FeedView.progressRowHeight
     var tabBarHidden: Binding<Bool> = .constant(false)
     /// Debug walkthrough pushes this path after the home screen is on screen.
     var scriptedPath: LearningPath? = nil
@@ -29,40 +30,18 @@ struct ExploreHomeView: View {
     @State private var speakDone = false
     @State private var speakCoordinator = PlaybackCoordinator()
     @State private var showSpeakingScenes = false
+    @State private var publishedActivities: [PublishedEducationActivity] = []
+    @State private var didLoadPublishedActivities = false
 
     var body: some View {
         NavigationStack(path: $path) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    VStack(spacing: 0) {
-                        StudySessionClock(running: scenePhase == .active)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        HStack(spacing: 0) {
-                            Color.clear.frame(width: 44, height: 44)
-                            Spacer(minLength: 0)
-                            CenteredModeSwitch(
-                                forYouSelected: false,
-                                onForYou: onOpenFeed,
-                                onExplore: {},
-                                underlineHeight: 2,
-                                showsDivider: true
-                            )
-                            Spacer(minLength: 0)
-                            Button {
-                                path.append(LearningPath.jlpt)
-                            } label: {
-                                Image(systemName: "map")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 44, height: 44)
-                            }
-                            .accessibilityLabel("My Path")
-                        }
-                    }
                     if !app.profile.hideDailyGoalBar {
                         DailyGoalBar()
                     }
                     exploreFinder
+                    publishedLessonShelf
                     creatorShelf
                     Text("More ways to learn")
                         .font(.headline)
@@ -102,13 +81,20 @@ struct ExploreHomeView: View {
                     captureRow
                 }
                 .padding(.horizontal, 20)
+                .padding(.top, 18)
                 .padding(.bottom, 24)
             }
+            .safeAreaInset(edge: .top, spacing: 0) { modeHeader }
             .scrollIndicators(.hidden)
             .background(Color.studyPage.ignoresSafeArea())
             .navigationTitle("Explore")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.hidden, for: .navigationBar)
+            .task {
+                guard !didLoadPublishedActivities else { return }
+                didLoadPublishedActivities = true
+                publishedActivities = (try? await SupabaseAPI.shared.fetchPublishedEducationActivities()) ?? []
+            }
             .navigationDestination(for: LearningPath.self) { path in
                 LearningPathScreen(path: path, featuredClips: featuredClips)
                     .toolbar(.visible, for: .navigationBar)
@@ -202,6 +188,42 @@ struct ExploreHomeView: View {
             guard let newPath else { return }
             path.append(newPath)
         }
+    }
+
+    private var modeHeader: some View {
+        VStack(spacing: 0) {
+            if progressHeaderHeight > 0 {
+                studyClock.frame(height: progressHeaderHeight)
+            }
+            Button {
+                path.append(LearningPath.jlpt)
+            } label: {
+                Image(systemName: "map")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("My Path")
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .overlay {
+                CenteredModeSwitch(
+                    forYouSelected: false,
+                    onForYou: onOpenFeed,
+                    onExplore: {},
+                    underlineHeight: 2,
+                    showsDivider: true
+                )
+            }
+            .frame(height: CenteredModeSwitch.feedRowHeight)
+        }
+        .padding(.horizontal, 20)
+        .frame(maxWidth: .infinity)
+        .background { Color.studyPage.ignoresSafeArea(edges: .top) }
+    }
+
+    private var studyClock: some View {
+        StudySessionClock(running: scenePhase == .active)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var exploreFinder: some View {
@@ -328,6 +350,67 @@ struct ExploreHomeView: View {
                 Text("No clips match these filters.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var publishedLessonShelf: some View {
+        let available = publishedActivities.filter { activity in
+            app.studyLibrary.contains(where: { $0.id == activity.clip_id })
+        }
+        return Group {
+            if !available.isEmpty {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Text("Lessons picked for you")
+                            .font(.headline)
+                            .accessibilityAddTraits(.isHeader)
+                        Spacer()
+                        Text("Reviewed")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color.studyAccent)
+                    }
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 12) {
+                            ForEach(available) { activity in
+                                if let clip = app.studyLibrary.first(where: { $0.id == activity.clip_id }) {
+                                    Button {
+                                        playQueue = [clip]
+                                        playLine = activity.line_indexes.first
+                                        playing = clip
+                                    } label: {
+                                        VStack(alignment: .leading, spacing: 8) {
+                                            HStack(spacing: 6) {
+                                                Text(activity.kind.capitalized)
+                                                if let level = activity.jlpt_level { Text("· \(level)") }
+                                            }
+                                            .font(.caption.weight(.bold))
+                                            .foregroundStyle(Color.studyAccent)
+                                            Text(activity.japanese_text)
+                                                .font(.system(size: 18, weight: .semibold, design: .rounded))
+                                                .lineLimit(2)
+                                                .multilineTextAlignment(.leading)
+                                            Text(activity.learning_objective ?? clip.title)
+                                                .font(.caption)
+                                                .foregroundStyle(Color.studyMuted)
+                                                .lineLimit(2)
+                                            Label("\(max(1, Int((activity.clip_end_ms - activity.clip_start_ms) / 1000))) sec", systemImage: "play.circle.fill")
+                                                .font(.caption2.weight(.medium))
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        .frame(width: 240, alignment: .leading)
+                                        .padding(14)
+                                        .background(Color.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                                        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Color.cardStroke))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("Play reviewed \(activity.kind) lesson, \(activity.jlpt_level ?? "level not rated")")
+                                }
+                            }
+                        }
+                    }
+                    .scrollIndicators(.hidden)
+                }
             }
         }
     }
@@ -947,14 +1030,14 @@ private struct JLPTPathView: View {
 
     private var clips: [Clip] {
         app.personalized(app.studyLibrary.filter { clip in
-            clip.lines.contains { line in line.tokens.contains { $0.jlpt == level } }
+            clip.dominantJLPT == level
         })
     }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                Text("Clips containing vocabulary tagged at this JLPT level. Other words in the clip may be harder.")
+                Text("Clips are grouped by a coverage-checked estimate from transcript words. JLPT lists are community study references, and this does not measure listening speed or grammar.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

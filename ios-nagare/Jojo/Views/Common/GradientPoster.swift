@@ -119,7 +119,7 @@ struct ChannelRow: View {
                                 .padding(.vertical, 3)
                                 .background(Color.sakuraPink.opacity(0.16), in: Capsule())
                         }
-                        Text("\(clip.categoryKind.displayName) · \(clip.difficulty)")
+                        Text("\(clip.categoryKind.displayName) · \(clip.curatedDifficulty?.rawValue ?? "Unrated")")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)

@@ -1,0 +1,50 @@
+project:
+  id: d5c0ee32-a239-4bfe-9f28-83bd66620cf8
+session:
+  idle_timeout_seconds: 1800
+build:
+  framework: ios
+  profiles:
+    preview:
+      ios:
+        app_id: 3e81a977-c923-403f-8402-0dd0fd501d42
+        build_commands:
+          - xcodebuild -project 'Jojo.xcodeproj' -scheme 'Jojo' -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' ARCHS=arm64 -derivedDataPath build
+        output_path: build/Build/Products/Debug-iphonesimulator/*.app
+    release:
+      ios:
+        app_id: 3e81a977-c923-403f-8402-0dd0fd501d42
+        secrets:
+          - JOJO_IOS_CLIENT_CONFIG
+        build_commands:
+          - ios-signing:
+              certificate: IOS_DIST_CERT
+              certificate_password: IOS_DIST_CERT_PASSWORD
+              api_key: ASC_API_KEY
+              key_id: UPV6N7M8NJ
+              issuer_id: 36848325-eaa4-4765-bcad-2747f8b73583
+          - 'mkdir -p Jojo/Config && printf "%s" "$JOJO_IOS_CLIENT_CONFIG" | base64 -D > Jojo/Config/Secrets.plist && plutil -lint -s Jojo/Config/Secrets.plist'
+          - >-
+            bash -c 'read -r -a signing_args <<< "$REVYL_XCODEBUILD_SIGNING_ARGS";
+            xcodebuild archive -project Jojo.xcodeproj -scheme Jojo -configuration Release
+            -destination generic/platform=iOS -archivePath build/Jojo.xcarchive
+            CODE_SIGNING_ALLOWED=NO DEVELOPMENT_TEAM=T96PT59DGG MARKETING_VERSION=1.0.11 CURRENT_PROJECT_VERSION=85
+            "${signing_args[@]}"'
+          - >-
+            bash -c 'read -r -a signing_args <<< "$REVYL_XCODEBUILD_SIGNING_ARGS";
+            xcodebuild -exportArchive -archivePath build/Jojo.xcarchive
+            -exportOptionsPlist "$REVYL_EXPORT_OPTIONS" -exportPath build "${signing_args[@]}"'
+          - app-store-connect-deploy:
+              api_key: ASC_API_KEY
+              key_id: UPV6N7M8NJ
+              issuer_id: 36848325-eaa4-4765-bcad-2747f8b73583
+        output_path: build/Jojo.ipa
+pr_review:
+  enabled: true
+  build:
+    kind: revyl
+    profile: preview
+  proof_of_changes:
+    enabled: true
+    harness:
+      kind: revyl

@@ -60,6 +60,7 @@ const SUPABASE_URL = "https://jacpmygzmsfiyltdsiyu.supabase.co";
 // Public anon key (safe to embed; it only passes the gateway — the admin token does the gating).
 const ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImphY3BteWd6bXNmaXlsdGRzaXl1Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTA3Nzk4NDQsImV4cCI6MjEwNjM1NTg0NH0.myNHvzFyIqqsw6fGmF0lK0McSYvHug0KOdQsR4ve56A";
 const API = SUPABASE_URL + "/functions/v1/admin-dashboard";
+const EDUCATION_API = SUPABASE_URL + "/functions/v1/admin-education";
 const STATUSES = ["under_review","planned","in_progress","completed","declined","hidden"];
 const $ = (s) => document.querySelector(s);
 
@@ -80,6 +81,12 @@ async function call(method, body) {
     headers: { "x-admin-token": sessionStorage.getItem("jojo_admin") || "", "Authorization": "Bearer " + ANON_KEY, "apikey": ANON_KEY, "Content-Type": "application/json" },
     body: body ? JSON.stringify(body) : undefined,
   });
+  if (res.status === 401) { sessionStorage.removeItem("jojo_admin"); showGate("Token rejected."); throw new Error("unauthorized"); }
+  if (!res.ok) throw new Error("HTTP " + res.status);
+  return res.json();
+}
+async function educationCall(method, body) {
+  const res = await fetch(EDUCATION_API, { method, headers: { "x-admin-token": sessionStorage.getItem("jojo_admin") || "", "Authorization": "Bearer " + ANON_KEY, "apikey": ANON_KEY, "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
   if (res.status === 401) { sessionStorage.removeItem("jojo_admin"); showGate("Token rejected."); throw new Error("unauthorized"); }
   if (!res.ok) throw new Error("HTTP " + res.status);
   return res.json();
@@ -107,6 +114,8 @@ async function load() {
     if (e.message !== "unauthorized") grid.replaceChildren(el("div", { class: "card err" }, "Could not load: " + e.message));
     return;
   }
+  let education;
+  try { education = await educationCall("GET"); } catch (e) { education = { unavailable: e.message }; }
   const m = data.metrics || {};
   $("#generated").textContent = "Updated " + date(m.generated_at);
   const fb = m.feedback || {};
@@ -137,8 +146,67 @@ async function load() {
     card("s3", "iOS versions", table(["iOS", "Users"], (m.os || []).map((v) => el("tr", {}, el("td", {}, v.v), el("td", { class: "n" }, v.users))))),
     card("", "Feature board · moderation", moderationTable(data.moderation || [])),
     card("", "Private feedback inbox", inboxTable(data.inbox || [])),
+    educationFactory(education),
   );
 }
+
+function educationFactory(d) {
+  if (d.unavailable) return card("", "Content Factory", el("div", { class: "err" }, "Education pipeline unavailable: " + d.unavailable), el("div", { class: "sub" }, "This section will populate when its local migration and Edge Function are deployed."));
+  const settings = d.settings || {}, jobs = d.jobs_by_status || {}, segments = d.segments_by_status || {}, activities = d.activities_by_kind || {}, costs = d.today_costs || {};
+  const published = Number((d.activities_by_status || {}).published || 0);
+  const totalSpend = Number(d.total_cost_usd || 0), costPerLesson = published ? "$" + (totalSpend / published).toFixed(3) : "—";
+  const control = el("div", { class: "card" },
+    el("h2", {}, "Content Factory · live pipeline"),
+    el("div", { class: "sub" }, `State: ${settings.paused ? "Paused" : "Running"} · ${settings.pilot_mode ? "Pilot mode" : "Controlled mode"} · Auto publish ${settings.auto_publish ? "enabled" : "disabled"} · Updated ${date(settings.updated_at)}`),
+    el("div", { style: "display:flex;gap:8px;flex-wrap:wrap;margin:12px 0" },
+      el("button", { class: "primary", onclick: () => educationAct({ action: "start_pilot" }) }, "Start 30 clip pilot"),
+      el("button", { onclick: () => educationAct({ action: "start_backfill" }) }, "Start controlled backfill"),
+      el("button", { onclick: () => educationAct({ action: settings.paused ? "resume" : "pause" }) }, settings.paused ? "Resume" : "Pause"),
+      el("button", { onclick: () => educationAct({ action: "retry_failed" }) }, "Retry failed jobs"),
+      el("button", { onclick: load }, "Refresh factory")),
+    el("div", { style: "display:flex;gap:8px;flex-wrap:wrap;align-items:center" },
+      el("label", { class: "sub", for: "eduProviderMode" }, "AI provider "),
+      (() => { const s = el("select", { id: "eduProviderMode" }, [el("option", { value: "hosted" }, "Hosted AI"), el("option", { value: "local" }, "Local GPU")]); s.value = settings.provider_mode || "hosted"; return s; })(),
+      el("label", { class: "sub" }, "Interval seconds "), el("input", { id: "eduInterval", type: "number", min: "60", max: "86400", value: settings.interval_seconds || 360, style: "width:105px" }),
+      el("label", { class: "sub" }, "Daily clips "), el("input", { id: "eduClipCap", type: "number", min: "1", max: "500", value: settings.daily_clip_limit || 10, style: "width:85px" }),
+      el("label", { class: "sub" }, "Daily spend cap $"), el("input", { id: "eduSpendCap", type: "number", min: "0", max: "1000", step: "0.25", value: settings.daily_spend_limit_usd || 3, style: "width:90px" }),
+      el("button", { onclick: () => educationAct({ action: "settings", providerMode: $("#eduProviderMode").value, intervalSeconds: Number($("#eduInterval").value), dailyClipLimit: Number($("#eduClipCap").value), dailySpendLimitUsd: Number($("#eduSpendCap").value), autoPublish: false }) }, "Save limits"),
+      el("label", { class: "sub" }, "Clip ID "), el("input", { id: "eduClipId", type: "text", placeholder: "Published clip id", style: "width:180px" }),
+      el("button", { onclick: () => educationAct({ action: "enqueue_clip", clipId: $("#eduClipId").value.trim() }) }, "Queue clip"),
+      el("button", { onclick: () => educationAct({ action: "reprocess_clip", clipId: $("#eduClipId").value.trim() }) }, "Reprocess")),
+    el("div", { class: "sub", style: "margin-top:8px" }, `Today: $${Number(costs.actual || 0).toFixed(4)} settled or conservatively estimated / $${Number(costs.reserved || 0).toFixed(4)} reserved · provider reported $${Number(d.reported_today_cost_usd || 0).toFixed(4)} · ${costs.clips_started || 0} clips · Last worker ${date(d.last_worker_at)} · Next run ${date(d.next_run_at)}`));
+  const cards = [
+    stat("s3", "Original clips", d.clips_total ?? 0, "live catalogue source rows"),
+    stat("s3", "Awaiting processing", jobs.pending ?? 0, "durable queued jobs"),
+    stat("s3", "Analyzing", jobs.analyzing ?? 0, "currently leased"),
+    stat("s3", "Analyzed clips", d.assessed_clips ?? 0, "versioned assessments"),
+    stat("s3", "Candidate segments", Object.values(segments).reduce((a, b) => a + Number(b || 0), 0), `approved ${segments.approved || 0} · review ${segments.needs_review || 0}`),
+    stat("s3", "Published lessons", published, "manually approved and published"),
+    stat("s3", "Processing failures", Number(jobs.failed || 0) + Number(jobs.dead_letter || 0), `dead letter ${jobs.dead_letter || 0}`),
+    stat("s3", "AI cost · estimate", "$" + totalSpend.toFixed(4), costPerLesson + " per published lesson · provider reported $" + Number(d.reported_total_cost_usd || 0).toFixed(4)),
+    stat("s3", "Lessons today", d.daily_published ?? 0, "manually published"),
+    stat("s3", "Avg processing time", fmtDur(d.average_processing_seconds || 0), "from persisted job times"),
+    card("s6", "JLPT coverage", table(["Level", "Assessed clips"], ["N5", "N4", "N3", "N2", "N1"].map((level) => el("tr", {}, el("td", {}, level), el("td", { class: "n" }, (d.jlpt_coverage || {})[level] || 0)))), "No assessed clips yet."),
+    card("s6", "Activities by practice type", table(["Type", "Count"], ["speaking", "listening", "conversation", "grammar", "vocabulary"].map((kind) => el("tr", {}, el("td", {}, kind), el("td", { class: "n" }, activities[kind] || 0))), "No activities yet.")),
+    card("s6", "Topic coverage", table(["Topic", "Assessed clips"], Object.entries(d.topic_coverage || {}).slice(0, 10).map(([topic, n]) => el("tr", {}, el("td", {}, topic), el("td", { class: "n" }, n))), "No assessed clips yet.")),
+    card("s6", "Genre coverage", table(["Genre", "Assessed clips"], Object.entries(d.genre_coverage || {}).slice(0, 10).map(([genre, n]) => el("tr", {}, el("td", {}, genre), el("td", { class: "n" }, n))), "No assessed clips yet.")),
+    card("", "Review queue · source preview", educationReviewTable(d.review_items || [])),
+    card("", "Recent pipeline activity", table(["Updated", "Clip", "Stage", "Status", "Attempts", "Failure"], (d.recent_jobs || []).map((j) => el("tr", {}, el("td", { class: "sub" }, date(j.updated_at)), el("td", {}, j.clip_id), el("td", {}, j.stage), el("td", {}, j.status), el("td", { class: "n" }, j.attempt_count), el("td", { class: "err" }, j.error_code || j.error_detail || "—"))), "No jobs have run.")),
+  ];
+  return el("section", { style: "display:contents" }, control, ...cards);
+}
+
+function educationReviewTable(items) {
+  return table(["Source segment", "Activity", "Level", "Status", "Preview", "Review"], items.map((i) => {
+    const start = Math.max(0, Math.floor(Number(i.source_start_ms || 0) / 1000));
+    const preview = el("a", { href: `https://www.youtube.com/embed/${encodeURIComponent(i.source_video_id)}?start=${start}&autoplay=1`, target: "_blank", rel: "noopener", style: "color:var(--orange)" }, "Open source player");
+    const action = i.status === "approved" ? el("button", { class: "primary", onclick: () => educationAct({ action: "publish_activity", activityId: i.id }) }, "Publish")
+      : el("span", {}, el("button", { onclick: () => educationAct({ action: "review_activity", activityId: i.id, status: "approve" }) }, "Approve"), " ", el("button", { onclick: () => educationAct({ action: "review_activity", activityId: i.id, status: "reject", reason: "Rejected in Content Factory review" }) }, "Reject"));
+    return el("tr", {}, el("td", {}, i.japanese_text || "", el("div", { class: "sub" }, i.learning_objective || "")), el("td", {}, i.kind), el("td", {}, i.jlpt_level || "—"), el("td", {}, i.status), el("td", {}, preview), el("td", {}, action));
+  }), "No activities await review.");
+}
+
+async function educationAct(body) { try { await educationCall("POST", body); await load(); } catch (e) { if (e.message !== "unauthorized") alert("Content Factory action failed: " + e.message); } }
 
 function moderationTable(posts) {
   return table(["Request", "Votes", "Reports", "Status", ""], posts.map((p) => {

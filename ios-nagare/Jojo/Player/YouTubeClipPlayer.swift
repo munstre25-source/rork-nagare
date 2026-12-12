@@ -42,8 +42,7 @@ final class YouTubeClipPlayer: NSObject, ClipPlayer, WKScriptMessageHandler {
     @ObservationIgnored private var clock: Double = 0
     @ObservationIgnored private var apiLoaded = false
     @ObservationIgnored private var loadWatchdog: Task<Void, Never>?
-    @ObservationIgnored private var lastReportedTime: Double = -1
-    @ObservationIgnored private var lastProgressAt = Date()
+    @ObservationIgnored private var playbackProgress = PlaybackProgress()
     @ObservationIgnored private var currentWebView: WKWebView?
     var webView: WKWebView {
         if let currentWebView { return currentWebView }
@@ -61,8 +60,6 @@ final class YouTubeClipPlayer: NSObject, ClipPlayer, WKScriptMessageHandler {
     /// Retries get a shorter leash so a failing device shows the failure card quickly
     /// instead of a long silent wait between strategies.
     private static let retryReadyTimeout: Duration = .seconds(8)
-    /// How long playback may sit at the same time after play was requested.
-    private static let stallTimeout: TimeInterval = 15
 
     /// Integration retries retain the bundle-ID identity. The final strategy sends the
     /// Referer explicitly on a direct navigation to the documented embed URL.
@@ -146,7 +143,7 @@ final class YouTubeClipPlayer: NSObject, ClipPlayer, WKScriptMessageHandler {
         hasRenderedVideo = false
         needsUserPlayback = false
         didFinish = false
-        lastProgressAt = Date()
+        playbackProgress.reset()
         if let currentWebView { loadEmbed(in: currentWebView) }
         else { _ = webView }
     }
@@ -389,7 +386,7 @@ final class YouTubeClipPlayer: NSObject, ClipPlayer, WKScriptMessageHandler {
         wantsPlay = true
         pauseAcknowledgementUntil = .distantPast
         didFinish = false
-        lastProgressAt = Date()
+        playbackProgress.restartTimeout()
         // Start muted so iOS allows autoplay; unmute once playback actually begins if desired.
         runCommand("mute")
         runCommand("playVideo")
@@ -416,8 +413,7 @@ final class YouTubeClipPlayer: NSObject, ClipPlayer, WKScriptMessageHandler {
         clock = currentTime
         pendingSeek = (currentTime, .now.addingTimeInterval(2))
         // A seek can jump the reported clock without decoding a single frame.
-        lastReportedTime = -1
-        lastProgressAt = Date()
+        playbackProgress.reset()
         runCommand("seekTo", "\(sourceStart + currentTime),true")
     }
 
@@ -464,17 +460,18 @@ final class YouTubeClipPlayer: NSObject, ClipPlayer, WKScriptMessageHandler {
                 try? await Task.sleep(for: .milliseconds(interval))
                 guard let self else { return }
                 // A long gap means the app was suspended, not that the video stalled.
-                if Date().timeIntervalSince(lastTick) > 2 { self.lastProgressAt = Date() }
-                lastTick = Date()
+                let now = Date()
+                if now.timeIntervalSince(lastTick) > 2 { self.playbackProgress.restartTimeout(at: now) }
+                lastTick = now
                 pollTime()
                 // Ready and asked to play, but time hasn't moved: a stalled video.
                 if self.isReady, self.wantsPlay, !self.embedFailed,
-                   Date().timeIntervalSince(self.lastProgressAt) > Self.stallTimeout {
+                   self.playbackProgress.hasStalled(at: now) {
                     self.fail(code: PlaybackHealth.stalledCode)
                     return
                 }
                 if self.isPlaying, self.hasRenderedVideo,
-                   Date().timeIntervalSince(self.lastProgressAt) < 1 {
+                   now.timeIntervalSince(self.playbackProgress.lastProgressAt) < 1 {
                     self.watchAccumulator += Double(interval) / 1000
                     if self.watchAccumulator >= 1 {
                         self.onWatchTick?(self.watchAccumulator)
@@ -503,8 +500,7 @@ final class YouTubeClipPlayer: NSObject, ClipPlayer, WKScriptMessageHandler {
             apiLoaded = true
         case "ready":
             loadWatchdog?.cancel()
-            lastProgressAt = Date()
-            lastReportedTime = -1
+            playbackProgress.reset()
             isReady = true
             embedFailed = false
             embedErrorCode = nil
@@ -529,21 +525,15 @@ final class YouTubeClipPlayer: NSObject, ClipPlayer, WKScriptMessageHandler {
                 // samples from the prior playing state must not move the cursor.
                 guard !wantsPlay, abs(excerptTime - clock) >= 0.5 else { return }
                 seekRevision &+= 1
-            } else if lastReportedTime >= 0 && (value < lastReportedTime - 0.2 || value > lastReportedTime + 2) {
+            } else if playbackProgress.isDiscontinuity(value) {
                 seekRevision &+= 1
             }
             // The initial seek and buffering updates can change currentTime while the
             // picture is frozen. Only continuous forward movement confirms playback.
-            let advanced = wantsPlay && lastReportedTime >= 0 &&
-                value > lastReportedTime + 0.05 && value - lastReportedTime < 2
-            lastReportedTime = value
-            if advanced {
-                lastProgressAt = Date()
-                if isReady && !hasRenderedVideo {
-                    hasRenderedVideo = true
-                    YouTubeSession.shared.noteSuccess()
-                    PlaybackHealth.noteSuccessfulPlayback()
-                }
+            if playbackProgress.record(value, playbackRequested: wantsPlay), isReady, !hasRenderedVideo {
+                hasRenderedVideo = true
+                YouTubeSession.shared.noteSuccess()
+                PlaybackHealth.noteSuccessfulPlayback()
             }
             let clock = PlaybackUI.note(
                 time: excerptTime,
@@ -571,7 +561,7 @@ final class YouTubeClipPlayer: NSObject, ClipPlayer, WKScriptMessageHandler {
                 needsUserPlayback = false
                 isPlaying = true
                 didFinish = false
-                lastProgressAt = .now
+                playbackProgress.restartTimeout()
                 if poller == nil { startPolling() }
                 if !isMuted { runCommand("unMute") }
             } else if value == 2 {

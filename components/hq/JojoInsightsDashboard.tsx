@@ -3,9 +3,10 @@
 import { JojoPublicBoard } from "./JojoPublicBoard";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { CatalogPipeline } from "./CatalogPipeline";
+import { CatalogPipeline } from "./CatalogPipelineCompact";
 import { AppStoreReviews } from "./AppStoreReviews";
 import { CategoryPerformance } from "./CategoryPerformance";
+import { EducationFactory } from "./EducationFactory";
 
 type FeedbackItem = {
   id: number;
@@ -108,7 +109,7 @@ function feedbackReason(category: string) {
   return feedbackReasons[category] ?? category.replaceAll("_", " ");
 }
 
-type InsightsPage = "overview" | "learning" | "revenue" | "onboarding" | "features" | "categories" | "acquisition" | "playback" | "pipeline" | "messages" | "feedback" | "public-board" | "reviews";
+type InsightsPage = "overview" | "learning" | "revenue" | "onboarding" | "features" | "categories" | "acquisition" | "playback" | "pipeline" | "lessons" | "messages" | "feedback" | "public-board" | "reviews";
 const pages: { id: InsightsPage; label: string; group: string; description: string }[] = [
   { id: "overview", label: "Overview", group: "Understand", description: "The health of Jojo at a glance" },
   { id: "learning", label: "Learning", group: "Understand", description: "Video and study engagement" },
@@ -119,6 +120,7 @@ const pages: { id: InsightsPage; label: string; group: string; description: stri
   { id: "acquisition", label: "Acquisition", group: "Understand", description: "Where learners found Jojo" },
   { id: "playback", label: "Playback", group: "Understand", description: "Video failures and app errors" },
   { id: "pipeline", label: "Pipeline", group: "Operate", description: "Catalog discovery, quality checks, queue and publication history" },
+  { id: "lessons", label: "Lessons", group: "Operate", description: "Lesson worker status, production costs, and review queue" },
   { id: "messages", label: "Messages", group: "Respond", description: "Private learner conversations" },
   { id: "public-board", label: "Public board", group: "Respond", description: "Join the same discussions learners see in Jojo" },
   { id: "feedback", label: "Private feedback", group: "Respond", description: "Review learner surveys and reply privately" },
@@ -332,7 +334,7 @@ export function JojoInsightsDashboard() {
   const maxSource = Math.max(1, ...bySource.map(([, n]) => n));
   const maxDaily = Math.max(1, ...(data?.metrics?.dau_series ?? []).map((point) => point.users));
   const selectedPage = pages.find((item) => item.id === page)!;
-  const showsDateRange = page === "overview" || page === "learning" || page === "revenue" || page === "onboarding" || page === "features" || page === "categories" || page === "acquisition" || page === "playback" || page === "pipeline";
+  const showsDateRange = page === "overview" || page === "learning" || page === "revenue" || page === "onboarding" || page === "features" || page === "categories" || page === "acquisition" || page === "playback";
   const revenueMetrics = data?.commercial?.metrics ?? {};
   const revenueMetric = (...ids: string[]) => {
     for (const id of ids) {
@@ -384,7 +386,7 @@ export function JojoInsightsDashboard() {
           </button>
           {page !== "reviews" ? <button
             type="button"
-            onClick={() => page === "pipeline" || page === "categories" ? setPipelineRefresh(n => n+1) : void load()}
+            onClick={() => page === "pipeline" || page === "categories" || page === "lessons" ? setPipelineRefresh(n => n+1) : void load()}
             className="rounded-full bg-[#ff6b00] px-5 py-2.5 text-sm font-bold text-black disabled:opacity-60"
             disabled={loading}
           >
@@ -425,6 +427,7 @@ export function JojoInsightsDashboard() {
       ) : null}
 
       {page === "pipeline" ? <CatalogPipeline from={range.from} to={range.to} refreshKey={pipelineRefresh} /> : null}
+      {page === "lessons" ? <EducationFactory refreshKey={pipelineRefresh} /> : null}
       {page === "categories" ? <CategoryPerformance from={range.from} to={range.to} refreshKey={pipelineRefresh} rangeLabel={range.label} /> : null}
 
       {page === "overview" ? (

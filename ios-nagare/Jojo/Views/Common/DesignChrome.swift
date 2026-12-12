@@ -2,6 +2,8 @@ import SwiftUI
 
 /// Kiku-style For You / Explore switch, centered on the top edge.
 struct CenteredModeSwitch: View {
+    static let feedRowHeight: CGFloat = 38
+
     var forYouSelected: Bool
     var onForYou: () -> Void
     var onExplore: () -> Void
@@ -31,9 +33,17 @@ struct CenteredModeSwitch: View {
         } label: {
             VStack(spacing: 4) {
                 Text(title)
-                    .font(.subheadline.weight(isActive ? .semibold : .regular))
-                    .foregroundStyle(onVideo ? Color.white.opacity(isActive ? 1 : 0.78)
-                                             : (isActive ? Color.primary : Color.secondary))
+                    .font(.subheadline.weight(.semibold))
+                    .hidden()
+                    .overlay {
+                        Text(title)
+                            .font(.subheadline.weight(isActive ? .semibold : .regular))
+                            .foregroundStyle(onVideo ? Color.white.opacity(isActive ? 1 : 0.78)
+                                                     : (isActive ? Color.primary : Color.secondary))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                            .accessibilityHidden(true)
+                    }
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
                 Capsule()
@@ -42,6 +52,7 @@ struct CenteredModeSwitch: View {
             }
             .frame(minHeight: 44)
         }
+        .accessibilityLabel(title)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

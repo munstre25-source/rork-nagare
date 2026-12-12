@@ -9,6 +9,10 @@ export type GeminiJsonResult = {
   text: string;
   /** The model that actually answered (primary or fallback), as an OpenRouter-style slug. */
   model: string;
+  provider?: "openrouter" | "google";
+  inputTokens?: number;
+  outputTokens?: number;
+  actualCostUsd?: number;
 };
 
 /** A failed model call with the HTTP status (0 for timeouts and network errors). */
@@ -264,7 +268,7 @@ async function callOpenRouter(apiKey: string, opts: GeminiCall): Promise<GeminiJ
     }
     const data = await res.json() as {
       choices?: Array<{ message?: { content?: string } }>;
-      usage?: { cost?: number };
+      usage?: { cost?: number; prompt_tokens?: number; completion_tokens?: number };
     };
     // Unknown billing keeps the whole hold; never assume a cheap successful request.
     const cost = typeof data.usage?.cost === "number" && Number.isFinite(data.usage.cost) && data.usage.cost >= 0
@@ -272,7 +276,8 @@ async function callOpenRouter(apiKey: string, opts: GeminiCall): Promise<GeminiJ
     settled = await settleOpenRouterBudget(reservation, cost);
     const text = stripFence(data.choices?.[0]?.message?.content ?? "");
     if (!text) throw new GeminiError(502, "Gemini empty response");
-    return { text, model };
+    return { text, model, provider: "openrouter", inputTokens: data.usage?.prompt_tokens, outputTokens: data.usage?.completion_tokens,
+      actualCostUsd: typeof data.usage?.cost === "number" && Number.isFinite(data.usage.cost) ? data.usage.cost : undefined };
   } finally {
     clearTimeout(timer);
     if (!settled) await settleOpenRouterBudget(reservation, reservation.amount);
@@ -329,10 +334,11 @@ async function callGoogleGemini(apiKey: string, opts: GeminiCall): Promise<Gemin
       const detail = redactSecrets(await res.text(), apiKey).slice(0, 240);
       throw new GeminiError(res.status, `Gemini HTTP ${res.status}: ${detail}`);
     }
-    const data = await res.json();
+    const data = await res.json() as { usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; totalTokenCount?: number } };
     const text = stripFence(extractText(data));
     if (!text) throw new GeminiError(502, "Gemini empty response");
-    return { text, model: normalizeSlug(model) };
+    return { text, model: normalizeSlug(model), provider: "google", inputTokens: data.usageMetadata?.promptTokenCount,
+      outputTokens: data.usageMetadata?.candidatesTokenCount };
   } finally {
     clearTimeout(timer);
   }

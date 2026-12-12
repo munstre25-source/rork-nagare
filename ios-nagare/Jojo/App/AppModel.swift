@@ -355,7 +355,9 @@ final class AppModel {
         let remote = remoteClips ?? ((try? context.fetch(FetchDescriptor<RemoteClip>())) ?? []).compactMap { row -> Clip? in
             try? JSONDecoder().decode(Clip.self, from: row.json)
         }
-        var merged = seedClips
+        // Bundled, remote, and learner supplied clips all pass through the same pinned
+        // vocabulary reference before they are ranked or shown in the library.
+        var merged = seedClips.map(enrich)
         var positions: [String: Int] = [:]
         for (index, clip) in merged.enumerated() where positions[clip.id] == nil { positions[clip.id] = index }
         for clip in remote {
@@ -402,6 +404,7 @@ final class AppModel {
         rankedCache = nil
         rankedCacheKey = ""
         catalogGeneration += 1
+        assignFirstClip(preservingExisting: profile.onboardingCompleted)
     }
 
     private func indexLibrary(_ library: [Clip]) {
@@ -460,7 +463,13 @@ final class AppModel {
         var copy = clip
         copy.lines = clip.lines.map { line in
             var l = line
-            l.tokens = line.tokens.map { lexicon.enriched($0) }
+            l.tokens = line.tokens.map { token in
+                var enriched = lexicon.enriched(token)
+                // Transcript enrichment may suggest a JLPT label, but only the pinned
+                // reference list is allowed to supply the level shown to learners.
+                enriched.jlpt = JLPTVocabulary.level(for: token)
+                return enriched
+            }
             return l
         }
         return copy
@@ -636,17 +645,19 @@ final class AppModel {
     var forYouClips: [Clip] {
         var ordered = rankedStudyClips().filter(\.hasPlayableVideo)
         if ordered.isEmpty {
-            // If level/category preferences temporarily filter every candidate, fall back
-            // to the playable catalog so For You still has a video to show.
-            let playable = studyLibrary.filter(\.hasPlayableVideo)
-            ordered = spreadSimilar(playable.filter(\.isPortraitVideo))
-                + spreadSimilar(playable.filter { !$0.isPortraitVideo })
+            // A strict JLPT match never silently degrades to unrelated or unrated clips.
+            // The feed presents a clear empty state with a route to browse or loosen this.
+            if !profile.gateContentByLevel {
+                let playable = studyLibrary.filter(\.hasPlayableVideo)
+                ordered = spreadSimilar(playable.filter(\.isPortraitVideo))
+                    + spreadSimilar(playable.filter { !$0.isPortraitVideo })
+            }
         }
         if shouldPinFirstClip {
             // The first few seconds should teach even if the promised clip fails to load.
             ordered = ordered.filter(\.startsWithDialogue) + ordered.filter { !$0.startsWithDialogue }
             if let promised = profile.firstClipId.flatMap(clip(id:)), promised.startsWithDialogue,
-               studyLibrary.contains(where: { $0.id == promised.id }) {
+               ordered.contains(where: { $0.id == promised.id }) {
                 ordered.removeAll { $0.id == promised.id }
                 ordered.insert(promised, at: 0)
             }
@@ -775,6 +786,7 @@ final class AppModel {
         [
             String(catalogGeneration),
             profile.readingLevel.rawValue,
+            UserDefaults.standard.string(forKey: "jojo.jlptLevel") ?? "",
             String(profile.dailyGoalMinutes),
             profile.gateContentByLevel ? "1" : "0",
             profile.tastesLiked.joined(separator: ","),
@@ -798,6 +810,8 @@ final class AppModel {
             .subtracting(disliked)
         let wanted = liked.union(motivated)
         let level = profile.readingLevel.difficulty.rank
+        let targetJLPT = JLPTVocabulary.rank(for: UserDefaults.standard.string(forKey: "jojo.jlptLevel"))
+            ?? JLPTVocabulary.fallbackRank(for: profile.readingLevel)
 
         let playable = studyLibrary.filter(\.hasPlayableVideo)
         let source = playable.isEmpty ? studyLibrary : playable
@@ -805,7 +819,10 @@ final class AppModel {
         let base = withoutPasses.isEmpty ? source : withoutPasses
         // Interest boosts rank eligible clips; they must never bypass the learner's level gate.
         let pool = profile.gateContentByLevel
-            ? base.filter { $0.difficultyKind.rank <= level + 1 }
+            ? base.filter { clip in
+                guard let rank = JLPTVocabulary.rank(for: clip.dominantJLPT) else { return false }
+                return rank <= min(5, targetJLPT + 1)
+            }
             : base
 
         let mirror = tasteMirror()
@@ -822,7 +839,7 @@ final class AppModel {
                 return (clip, contentWords(in: clip), strength)
             }
         let prior = max(0.25, 1 - Double(mirror.positives + explicit.count) * 0.12)
-        let targetLevel = mirroredLevel(fallback: level, mass: mirror.difficultyMass)
+        let targetLevel = mirroredLevel(fallback: targetJLPT, mass: mirror.difficultyMass)
 
         func score(_ clip: Clip) -> Double {
             var s = 0.0
@@ -854,7 +871,16 @@ final class AppModel {
             if followed.contains(clip.channelName) { s += 22 }
             if likedIds.contains(clip.id) || favoriteIds.contains(clip.id) { s -= 55 }
             if let previous = mirror.clip[clip.id], previous < 0 { s -= 24 }
-            s -= abs(Double(clip.difficultyKind.rank) - targetLevel) * 8
+            if let rank = JLPTVocabulary.rank(for: clip.dominantJLPT) {
+                s -= abs(Double(rank) - targetLevel) * 8
+            } else {
+                // Unrated clips remain browsable when gating is off, but verified
+                // vocabulary matches rank first.
+                s -= 14
+            }
+            if let difficulty = clip.curatedDifficulty {
+                s -= abs(Double(difficulty.rank) - Double(level)) * 2
+            }
             // Prefer vertical Shorts regardless of duration; some Shorts run longer than a minute.
             if clip.isPortraitVideo { s += 32 }
             s += durationFitScore(for: clip.durationSec, level: profile.readingLevel)
@@ -965,8 +991,9 @@ final class AppModel {
                 mirror.lastPositiveCategory = parts[1]
                 mirror.recentPositiveClips.removeAll { $0 == parts[3] }
                 mirror.recentPositiveClips.append(parts[3])
-                if let watched = clip(id: parts[3]) {
-                    mirror.difficultyMass[watched.difficultyKind.rank, default: 0] += amount
+                if let watched = clip(id: parts[3]),
+                   let rank = JLPTVocabulary.rank(for: watched.dominantJLPT) {
+                    mirror.difficultyMass[rank, default: 0] += amount
                 }
             }
         }
@@ -2381,6 +2408,17 @@ final class AppModel {
         save()
     }
 
+    /// Persist one exact JLPT selection and refresh the For You ranking immediately.
+    func setJLPTLevel(_ level: JLPTStep) {
+        UserDefaults.standard.set(level.rawValue, forKey: "jojo.jlptLevel")
+        profile.readingLevel = level.readingLevel
+        rankedCache = nil
+        rankedCacheKey = ""
+        tasteRevision += 1
+        assignFirstClip()
+        save()
+    }
+
     func setReminders(_ enabled: Bool) async {
         if enabled {
             let granted = await NotificationService.requestAuthorization()
@@ -2448,7 +2486,7 @@ final class AppModel {
     }
 
     /// One persisted preference handoff, used by every onboarding question.
-    func updateOnboardingPreferences(motivations: [String]? = nil, liked: [String]? = nil, disliked: [String]? = nil, level: ReadingLevel? = nil) {
+    func updateOnboardingPreferences(motivations: [String]? = nil, liked: [String]? = nil, disliked: [String]? = nil, level: ReadingLevel? = nil, jlpt: JLPTStep? = nil) {
         if let motivations {
             let selected = Set(motivations)
             profile.motivations = Motivation.allCases.filter { selected.contains($0.rawValue) }.map(\.rawValue)
@@ -2461,7 +2499,14 @@ final class AppModel {
             let selected = Set(disliked).subtracting(profile.tastesLiked)
             profile.tastesDisliked = Taste.allCases.filter { selected.contains($0.rawValue) }.map(\.rawValue)
         }
-        if let level {
+        if let jlpt {
+            UserDefaults.standard.set(jlpt.rawValue, forKey: "jojo.jlptLevel")
+            profile.readingLevel = jlpt.readingLevel
+            if !profile.onboardingCompleted {
+                let mode: LearningMode = jlpt.readingLevel == .beginner ? .beginner : jlpt.readingLevel == .intermediate ? .guided : .advanced
+                setLearningMode(mode)
+            }
+        } else if let level {
             profile.readingLevel = level
             if !profile.onboardingCompleted {
                 let mode: LearningMode = level == .beginner ? .beginner : level == .intermediate ? .guided : .advanced

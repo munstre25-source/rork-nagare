@@ -18,8 +18,9 @@ async function proxyInsights(req: Request) {
 
   const incoming = new URL(req.url);
   const pipeline = req.method === "GET" && incoming.searchParams.get("pipeline") === "1";
+  const education = incoming.searchParams.get("education") === "1";
   const categories = req.method === "GET" && incoming.searchParams.get("report") === "categories";
-  const target = new URL(`${cfg.supabaseUrl}/functions/v1/${pipeline ? "admin-pipeline" : categories ? "admin-dashboard" : "admin-insights"}`);
+  const target = new URL(`${cfg.supabaseUrl}/functions/v1/${education ? "admin-education" : pipeline ? "admin-pipeline" : categories ? "admin-dashboard" : "admin-insights"}`);
   incoming.searchParams.forEach((value, key) => target.searchParams.set(key, value));
 
   const init: RequestInit = {
@@ -38,7 +39,7 @@ async function proxyInsights(req: Request) {
   }
 
   const res = await fetch(target, init);
-  if (req.method === "GET" && res.ok && !pipeline && !categories) {
+  if (req.method === "GET" && res.ok && !pipeline && !categories && !education) {
     const insights = await res.json() as Record<string, unknown>;
     try {
       const metricsTarget = new URL(`${cfg.supabaseUrl}/functions/v1/admin-dashboard`);
